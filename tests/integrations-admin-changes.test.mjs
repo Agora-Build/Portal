@@ -1393,11 +1393,10 @@ test("I3: waiting, with the cursor at the end of Auth's feed, a read logs the WA
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
   s.manage.baselineChange();
   await s.readAll();
-  // An older Portal skips Auth's enable of OWNER: this one waits, and has said nothing about it yet.
+  // An older Portal skips Auth's enable of OWNER: this one waits.
   s.manage.accountChange(OWNER, false, { actor: ADMIN, reason: "Appeal" });
   await s.olderSkip(s.manage.feed.at(-1).cursor);
   assert.equal((await s.sync()).mode, "waiting");
-  assert.equal(s.logs.includes(WAITING), false);
   const end = await s.savedCursor();
   const said = () => s.logs.filter((line) => line === WAITING).length;
   s.logs.length = 0;

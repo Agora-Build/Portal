@@ -644,7 +644,7 @@ test("a read pass's cursor is saved only in the epoch it began in", async (t) =>
 // An image from before migration 006 saves Auth's cursor alone. This one writes accounts_cursor with it, always the same
 // value, so a cursor the older image moved (perhaps past account-level entries it skipped unrecorded) reads as foreign
 // (D29, the reader's guard).
-test("the cursor is written with its copy, accounts_cursor, by every writer of this image; a cursor moved without it reads as foreign until the copy is taken up", async (t) => {
+test("the cursor is written with its copy, accounts_cursor, by every writer of this image; a cursor moved without it reads as foreign until this image writes it again", async (t) => {
   const { repo, db } = await setup(t);
   if (!repo) return;
   const row = async () => (await db.pool.query("SELECT cursor, accounts_cursor FROM auth_change_feed")).rows[0];
@@ -661,8 +661,6 @@ test("the cursor is written with its copy, accounts_cursor, by every writer of t
 
   await olderSave("YzE1");
   assert.deepEqual(await repo.authChangePlace(), { cursor: "YzE1", epoch: 0, foreign: true }, "moved by an older image");
-  await repo.acceptAuthChangeCursor();
-  assert.deepEqual([await row(), (await repo.authChangePlace()).foreign], [{ cursor: "YzE1", accounts_cursor: "YzE1" }, false], "the copy is taken up as it is");
   await olderSave(null);
   assert.equal((await repo.authChangePlace()).foreign, true, "an older image's reset too");
   assert.equal(await db.transaction((client) => repo.startAccountsOver(client)), 1);

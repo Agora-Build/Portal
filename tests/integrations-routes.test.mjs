@@ -1094,20 +1094,21 @@ test("a nudge asks the running stack for a read: it never starts, retries or log
 });
 
 test("the stack starts when the server starts, without holding up the server, and the start is retried until it succeeds", async (t) => {
-  // The test database, whose first migration fails: the reader's first read starts Auth's feed over in it (D29).
-  const testDb = await testDatabase(t);
-  if (!testDb) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return; }
+  const db = await testDatabase(t);
+  if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return; }
+  // The test database, whose first migration fails; the reader's first read starts Auth's feed over in it (D29). The
+  // stack's close is recorded; the test database closes with the test.
   const calls = [];
   let failMigrate = true;
-  const db = {
-    ...testDb,
-    async migrate() { calls.push("migrate"); if (failMigrate) { failMigrate = false; throw Object.assign(new Error("down"), { code: "ECONNREFUSED" }); } return testDb.migrate(); },
+  const stackDb = {
+    ...db,
+    async migrate() { calls.push("migrate"); if (failMigrate) { failMigrate = false; throw Object.assign(new Error("down"), { code: "ECONNREFUSED" }); } return db.migrate(); },
     async close() { calls.push("close"); }
   };
   const manage = fakeManage();
   const reads = () => manage.calls.filter((name) => name === "integrationChanges").length;
   const stackLogs = [];
-  const stack = createIntegrationStack({ db, manage, idp: null, log: (line) => stackLogs.push(line), authChanges: { pollMs: 3600000, minGapMs: 5 } });
+  const stack = createIntegrationStack({ db: stackDb, manage, idp: null, log: (line) => stackLogs.push(line), authChanges: { pollMs: 3600000, minGapMs: 5 } });
   const app = await start(t, { integrationStack: stack, integrationRetryMs: { first: 20, max: 40 } });
   // No request has asked for the stack: it started itself, failed once, and tried again.
   await waitFor(() => reads() === 1, "the reader's first read");
@@ -1162,13 +1163,12 @@ test("a start that fails with a non-Error, or whose log throws, is still retried
 });
 
 test("close() stops reading Auth's change feed", async (t) => {
-  // The test database, empty: each read finds no cursor and starts Auth's feed over in it (D29), and no built-in Stations.
-  const testDb = await testDatabase(t);
-  if (!testDb) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return; }
-  const db = { ...testDb, async close() {} };
+  const db = await testDatabase(t);
+  if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return; }
+  // The test database, empty: the first read starts Auth's feed over in it (D29), and there are no built-in Stations.
   const manage = fakeManage();
   const reads = () => manage.calls.filter((name) => name === "integrationChanges").length;
-  const integrations = createIntegrationStack({ db, manage, idp: null, log: () => {}, authChanges: { pollMs: 20, minGapMs: 5 } });
+  const integrations = createIntegrationStack({ db: { ...db, close: async () => {} }, manage, idp: null, log: () => {}, authChanges: { pollMs: 20, minGapMs: 5 } });
   await integrations.ready();
   await new Promise((resolve) => setTimeout(resolve, 80));
   assert.ok(reads() >= 2, "it polls (" + reads() + " reads)");

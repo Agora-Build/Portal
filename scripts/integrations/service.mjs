@@ -129,15 +129,17 @@ const ADMIN_PAUSED = "Agora.Build paused this integration. Only Agora.Build can 
 const OWNER_DISABLED = "Agora.Build disabled this integration's owner account. It resumes when the account is enabled again.";
 const adminPaused = () => failure(409, ADMIN_PAUSED, "admin_paused");
 const ownerDisabled = () => failure(409, OWNER_DISABLED, "owner_disabled");
-// Auth's change feed (Auth D26 R25): the kinds of entry and those about an owner's account (its cursor's shape is
-// AUTH_CURSOR, shared with the repository). It also has (D29) an admin's later interrupt of a revoked integration's
-// running tasks, an admin's disabling or enabling of an account, and Auth's accounts baseline (written once Auth has
-// corrected every account that differed from its latest entry): the account-level entries name no integration
-// (clientId null) and are for the built-in Stations only. A baseline names no account either (owner null).
+// The kinds of entry in Auth's change feed (Auth D26 R25; its cursor's shape is AUTH_CURSOR, shared with the repository).
+// Those about an owner's account:
 const OWNER_KINDS = ["owner_disabled", "owner_enabled"];
+// The account-level entries (D29): an admin's disabling or enabling of an account, and Auth's accounts baseline (written
+// once Auth has corrected every account that differed from its latest entry). They name no integration (clientId null)
+// and are for the built-in Stations only. A baseline names no account either (owner null).
 const ACCOUNT_KINDS = ["account_disabled", "account_enabled"];
 const BASELINE_KIND = "accounts_baseline";
 const ACCOUNT_LEVEL_KINDS = [...ACCOUNT_KINDS, BASELINE_KIND];
+// Every kind this Portal follows: an integration's pause, resume and revocation, the owner's account, an admin's later
+// interrupt of a revoked integration's running tasks (D29), and the account-level entries.
 const AUTH_KINDS = ["paused", "resumed", "revoked", ...OWNER_KINDS, "interrupt_requested", ...ACCOUNT_LEVEL_KINDS];
 // A built-in Station's change saying the Portal's view of the accounts is no longer complete (D29): until the next
 // accounts_baseline change, an account missing from its disabled list is unknown. The Portal writes it; Auth never does.

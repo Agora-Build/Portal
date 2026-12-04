@@ -489,13 +489,6 @@ export function createRepository(db) {
       return rowCount > 0;
     },
 
-    // Takes the saved cursor as it is, an older image's included: its copy is set to it. The service no longer calls it
-    // (it was accountsForeignCursor's answer while delegated host work could be off); an older image's cursor now starts
-    // the feed over.
-    async acceptAuthChangeCursor(client) {
-      await run(client, "UPDATE auth_change_feed SET accounts_cursor = cursor WHERE id");
-    },
-
     // How the Portal follows Auth's accounts (D29, service.accountChange): { mode, epoch, incompleteOwed, rebuildBaseline }.
     // mode is rebuilding, live or waiting; rebuildBaseline is the { cursor, at } of the accounts_baseline the current
     // rebuild applied, or null. Its writers hold the event lock. A missing row reads as waiting.
