@@ -57,7 +57,7 @@ export function createManageClient({ issuer: issuerSetting, clientId, clientSecr
     // The active built-in Stations, naming no account (D26): the Portal's startup and hourly sync.
     async builtInStations() { return list(await call("GET", "/built-in-stations"), "stations"); },
     async removeStation(id, actor) { await call("DELETE", "/stations/" + segment(id), { query: { actor } }); },
-    // A two-phase removal (D29; Auth answers 404 with its setting off): the owner begins it, and the answer is
+    // A two-phase removal (D29; 404 when Auth has no such Station): the owner begins it, and the answer is
     // { status: "removing", removalStartedAt } (the same again for a removing Station); the owner, or "system" for the
     // Portal's own check, completes it (204, again for one already removed).
     beginStationRemoval: (id, actor) => call("POST", "/stations/" + segment(id) + "/removal", { query: { actor } }),
@@ -69,8 +69,8 @@ export function createManageClient({ issuer: issuerSetting, clientId, clientSecr
       call("POST", "/integrations", { body: { owner, stationId, name, scopes, publicJwk, r9Svc, quotaPerSecond, expiresAt, actor } }),
     async integrations(account) { return list(await call("GET", "/integrations", { query: { account } }), "integrations"); },
     addKey: (id, publicJwk, actor) => call("POST", "/integrations/" + segment(id) + "/keys", { body: { publicJwk, actor } }),
-    // interruptRunning (D29) goes with a revocation only, and the service sends it only when true (an Auth with the setting
-    // off refuses the field); JSON.stringify leaves it out when it is not given.
+    // interruptRunning (D29) goes with a revocation only, and the service sends it only when true (Auth records a missing
+    // one as false); JSON.stringify leaves it out when it is not given.
     changeIntegration: (id, { status, r9Svc, quotaPerSecond, expiresAt, interruptRunning } = {}, actor) =>
       call("PATCH", "/integrations/" + segment(id), { body: { status, r9Svc, quotaPerSecond, expiresAt, interruptRunning, actor } }),
     // Auth's change feed (D26, the Portal's alone): the changes to integration access after `after` (an opaque cursor

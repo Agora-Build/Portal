@@ -54,7 +54,8 @@ export function adminClientIdFrom(value, log = () => {}, portalClientId = null) 
   return id;
 }
 
-// An admin token anywhere but the admin API: one with the portal.admin scope, or (with the setting) any of the admin client.
+// An admin token anywhere but the admin API: one with the portal.admin scope, or (with PORTAL_ADMIN_CLIENT_ID set) any of
+// the admin client.
 export const isAdminToken = (caller, adminClientId) => caller.scopes.includes(ADMIN_SCOPE) || (adminClientId !== null && caller.clientId === adminClientId);
 export const adminTokenOnly = () => new AppError(403, "An Agora.Build admin token works only on the admin API, " + ADMIN_API + ".");
 
@@ -72,10 +73,9 @@ async function readBody(read) {
   }
 }
 
-// The admin API's routes. Slice 1's release R9 bindings and need DELEGATED_HOST_WORK=1; without it there are none. null: no
-// route here, which the gate answers 404 not_found.
-async function route({ method, path, url, read, service, actor, delegatedHostWork }) {
-  if (!delegatedHostWork) return null;
+// The admin API's routes: slice 1's (D27), which read and release R9 bindings. null: no route here, which the gate answers
+// 404 not_found.
+async function route({ method, path, url, read, service, actor }) {
   if (path === ADMIN_API + "/bindings" && method === "GET") {
     // Exactly one parameter, account or accountId; anything else goes as { } and the service answers 400 query.
     const params = [...url.searchParams];
@@ -100,7 +100,7 @@ async function route({ method, path, url, read, service, actor, delegatedHostWor
 // serve.mjs's limiter and `now` its clock. The service is ready once and cached, so a database that goes down later
 // surfaces as a raw error from its first query: that is 503 unavailable too, not a 500, logged by its code only. So is a
 // route's own failure that isn't an AppError (the database going down in a query); an AppError of the service passes.
-export async function handleAdmin({ method, path, url, authorization, read, idp, integrations, adminClientId, delegatedHostWork = false, limit, now = Date.now, log = () => {} }) {
+export async function handleAdmin({ method, path, url, authorization, read, idp, integrations, adminClientId, limit, now = Date.now, log = () => {} }) {
   if (!adminClientId || !integrations) throw new AppError(404, TODAY_NOT_FOUND);
   const change = method !== "GET";
   const bearer = typeof authorization === "string" && authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
@@ -142,7 +142,7 @@ export async function handleAdmin({ method, path, url, authorization, read, idp,
   }
   let handled;
   try {
-    handled = await route({ method, path, url, read, service, actor: caller.sub, delegatedHostWork });
+    handled = await route({ method, path, url, read, service, actor: caller.sub });
   } catch (error) {
     if (error instanceof AppError) throw error;
     log("The admin API could not answer: " + reasonOf(error) + ".");

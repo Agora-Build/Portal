@@ -311,7 +311,8 @@ describe("Stations and integrations against the real auth.agora.build", { skip: 
     // One browser action: the Station is nudged with a newer cursor and finds the change in its feed.
     async function act(action, expected) {
       const before = station.nudges.length;
-      const answer = await json(await state.owner.browser.api("/api/integrations/" + state.integration.id + "/" + action, { method: "POST", json: {} }));
+      // A revoke says whether to interrupt running tasks (D29).
+      const answer = await json(await state.owner.browser.api("/api/integrations/" + state.integration.id + "/" + action, { method: "POST", json: action === "revoke" ? { interruptRunning: false } : {} }));
       assert.deepEqual([answer.status, answer.body.state], [200, expected], action);
       assert.ok(await eventually(() => station.nudges.slice(before).some((nudge) => nudge.cursor > cursor)), "the Station is nudged after " + action);
       const changes = await feed(cursor, state.reportToken);

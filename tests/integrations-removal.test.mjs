@@ -1,7 +1,7 @@
-// Two-phase Station removal (D29; Atem designs/delegated-host-work.md I.8): with both settings on, removing a custom Station
-// begins a removal during which the Station still reads its feed and reports, and which completes once every integration
-// on it is revoked or 26 hours have passed; a Station gone without the two phases flags its integrations pending host
-// revocation, for the owner's native revoke.
+// Two-phase Station removal (D29; Atem designs/delegated-host-work.md I.8): removing a custom Station begins a removal
+// during which the Station still reads its feed and reports, and which completes once every integration on it is revoked
+// or 26 hours have passed; a Station gone without the two phases flags its integrations pending host revocation, for the
+// owner's native revoke.
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import test from "node:test";
@@ -27,23 +27,22 @@ function within(promise, ms, label) {
   return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
 }
 
-// The Portal with the setting on over a fake Auth with its own on (`authDelegated` false: an Auth without the two-phase
-// routes), on a clock the tests move, with a custom Station of OWNER's shared with MEMBER. `open()` starts another replica
-// on the same database and Auth (`open({ delegatedHostWork: false })`, one with the setting turned off). `wrap` gives each
-// service its own view of the repository, to fail a method of it (the raw one stays `repository`).
-async function setup(t, { delegatedHostWork = true, authDelegated = delegatedHostWork, wrap = (repository) => repository } = {}) {
+// The Portal over a fake Auth (`beginAnswers404`: one that answers the begin of a removal 404), on a clock the tests move,
+// with a custom Station of OWNER's shared with MEMBER. `open()` starts another replica on the same database and Auth.
+// `wrap` gives each service its own view of the repository, to fail a method of it (the raw one stays `repository`).
+async function setup(t, { beginAnswers404 = false, wrap = (repository) => repository } = {}) {
   const db = await testDatabase(t);
   if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return null; }
   const repository = createRepository(db);
   const clock = { now: Date.now() };
-  const manage = fakeManage({ now: () => clock.now, delegated: authDelegated });
+  const manage = fakeManage({ now: () => clock.now, beginAnswers404 });
   const served = { status: 200, body: "" };
   const notified = [];
   const logs = [];
   let counter = 0;
-  const open = ({ delegatedHostWork: setting = delegatedHostWork } = {}) => createIntegrationService({
+  const open = () => createIntegrationService({
     repository: wrap(repository), db, manage, stationFetch: { async get() { return { ...served }; } }, exchange: async () => ({}), now: () => clock.now,
-    log: (line) => logs.push(line), challengeValue: () => "proof-value-" + (++counter), notify: (stationId) => notified.push(stationId), delegatedHostWork: setting
+    log: (line) => logs.push(line), challengeValue: () => "proof-value-" + (++counter), notify: (stationId) => notified.push(stationId)
   });
   const service = open();
   async function register(accountId = OWNER, origin = "https://one.example", via = service) {
@@ -197,8 +196,8 @@ test("while a Station is removing its revoked integrations can still be interrup
   assert.equal((await s.service.interrupt(OWNER, first)).interruptRunning, true, "one already interrupted still answers 200");
 });
 
-test("an Auth without the two-phase removal (404) gets today's one-step removal: every integration revoked at once, those with an R9 service pending host revocation", async (t) => {
-  const s = await setup(t, { authDelegated: false });
+test("a begin Auth answers 404 gets the one-step removal: every integration revoked at once, those with an R9 service pending host revocation", async (t) => {
+  const s = await setup(t, { beginAnswers404: true });
   if (!s) return;
   const approved = await s.integration();
   const waiting = await s.integration(OWNER, { approved: false });
@@ -221,7 +220,7 @@ test("an Auth without the two-phase removal (404) gets today's one-step removal:
   assert.deepEqual([removed.actor, removed.details], [OWNER, { oneStep: true, pendingHostRevocation: 2 }]);
   assert.deepEqual(await s.events("station_removing"), []);
   assert.deepEqual(s.notified, [s.station.id]);
-  assert.ok(s.logs.includes("Station removed in one step: Auth has no two-phase removal; 2 integrations pending host revocation."));
+  assert.ok(s.logs.includes("Station removed in one step: Auth answered the begin 404; 2 integrations pending host revocation."));
 });
 
 test("an Auth that refuses the begin otherwise leaves everything as it was", async (t) => {
@@ -234,8 +233,8 @@ test("an Auth that refuses the begin otherwise leaves everything as it was", asy
   assert.deepEqual([(await s.repository.station(s.station.id)).status, (await s.row(id)).state, (await s.events("integration_revoked")).length, s.asked("removeStation")], ["active", "provisioning", before, 0]);
 });
 
-test("a disabled owner who removes a Station when Auth has no two-phase removal is refused, and the begin's 404 proves nothing: the owner-disabled flags stay and no integration_owner_enabled is appended", async (t) => {
-  const s = await setup(t, { authDelegated: false });
+test("a disabled owner who removes a Station when Auth answers the begin 404 is refused, and the begin's 404 proves nothing: the owner-disabled flags stay and no integration_owner_enabled is appended", async (t) => {
+  const s = await setup(t, { beginAnswers404: true });
   if (!s) return;
   const first = await s.integration();
   const second = await s.integration();
@@ -246,7 +245,7 @@ test("a disabled owner who removes a Station when Auth has no two-phase removal 
   const enabled = (await s.events("integration_owner_enabled")).length;
   s.notified.length = 0;
   s.logs.length = 0;
-  // Auth has no begin route, so it answers 404 before it looks at the actor; the one-step DELETE then refuses the disabled actor.
+  // Auth answers the begin 404 before it looks at the actor; the one-step DELETE then refuses the disabled actor.
   await assert.rejects(s.service.removeStation(OWNER, s.station.id), refused(400, "invalid_request"));
   assert.deepEqual([s.asked("beginStationRemoval"), s.asked("removeStation")], [1, 1], "the begin was 404, the one-step DELETE refused");
   assert.equal((await s.repository.station(s.station.id)).status, "active", "the Station stays active at the Portal");
@@ -255,17 +254,6 @@ test("a disabled owner who removes a Station when Auth has no two-phase removal 
   assert.equal((await s.events("integration_owner_enabled")).length, enabled, "no integration_owner_enabled is appended");
   assert.deepEqual(s.notified, [], "no Station is pushed");
   assert.ok(!s.logs.some((line) => line.startsWith("Owner-disabled flag cleared")), "nothing is logged as cleared");
-});
-
-test("with the setting off, removing a Station is today's one step: Auth's DELETE, its integrations revoking, nothing flagged", async (t) => {
-  const s = await setup(t, { delegatedHostWork: false, authDelegated: true });
-  if (!s) return;
-  const id = await s.integration();
-  assert.deepEqual(await s.service.removeStation(OWNER, s.station.id), { removed: true });
-  assert.deepEqual([s.asked("beginStationRemoval"), s.asked("removeStation")], [0, 1]);
-  assert.equal((await s.repository.station(s.station.id)).status, "removed");
-  assert.deepEqual(await s.flag(id), ["revoking", false]);
-  assert.deepEqual(await s.events("station_removing"), []);
 });
 
 test("reading the Station lists while its removal runs never takes the removing Station for gone: Auth lists it with its status", async (t) => {
@@ -293,19 +281,18 @@ const failingOnce = (method, armed, code = "57P01") => (repository) => ({
   }
 });
 
-test("a removal already begun is never cut short with the setting off: the owner's repeat asks Auth nothing, and the last report still completes it", async (t) => {
+test("a removal already begun is never cut short: the owner's repeat asks Auth nothing, and a legacy final report (no reportId) still completes it", async (t) => {
   const s = await setup(t);
   if (!s) return;
   const id = await s.integration();
   const answer = await s.service.removeStation(OWNER, s.station.id);
-  const off = s.open({ delegatedHostWork: false });
   s.notified.length = 0;
-  assert.deepEqual(await off.removeStation(OWNER, s.station.id), answer);
+  assert.deepEqual(await s.service.removeStation(OWNER, s.station.id), answer);
   assert.deepEqual([s.asked("beginStationRemoval"), s.asked("removeStation"), s.asked("completeStationRemoval")], [1, 0, 0], "Auth's DELETE would revoke the report client mid-removal");
   assert.deepEqual([s.authStation().status, s.authStation().reportClientRevoked], ["removing", undefined]);
   assert.deepEqual([(await s.repository.station(s.station.id)).status, (await s.row(id)).state, s.notified], ["removing", "revoking", []]);
-  // The Station's report in the form it sends with the setting off is the last one: the removal completes.
-  assert.equal((await off.report(s.station.reportClientId, { integrationId: id, state: "revoked" })).state, "revoked");
+  // The Station's legacy revoked report is the last one: the removal completes.
+  assert.equal((await s.service.report(s.station.reportClientId, { integrationId: id, state: "revoked" })).state, "revoked");
   assert.equal((await s.repository.station(s.station.id)).status, "removed");
   assert.deepEqual([s.asked("completeStationRemoval"), s.authStation().status, await s.flag(id)], [1, "removed", ["revoked", false]]);
   assert.ok(s.logs.includes("Station removal completed: every integration revoked."));
@@ -377,7 +364,7 @@ test("the Portal's completion transaction fails: the report is still answered an
 
 test("the one-step removal retried after its Portal half failed converges: Auth's 404 means it is removed already", async (t) => {
   const armed = { on: true };
-  const s = await setup(t, { authDelegated: false, wrap: failingOnce("markStationRemoved", armed) });
+  const s = await setup(t, { beginAnswers404: true, wrap: failingOnce("markStationRemoved", armed) });
   if (!s) return;
   const id = await s.integration();
   await assert.rejects(s.service.removeStation(OWNER, s.station.id), (error) => error.code === "57P01");
@@ -391,7 +378,7 @@ test("the one-step removal retried after its Portal half failed converges: Auth'
 test("a Station removed by another path while the one-step removal ran gets no second event, log line or push", async (t) => {
   const armed = { on: true };
   const s = await setup(t, {
-    authDelegated: false,
+    beginAnswers404: true,
     wrap: (repository) => ({
       ...repository,
       async markStationRemoved(id, at, client) {
@@ -490,7 +477,7 @@ test("the hourly check leaves a Station removing while Auth refuses to complete 
   assert.equal((await s.repository.station(s.station.id)).status, "removed");
 });
 
-test("an Auth whose setting was turned off while a Station was removing (404) completes it with its one-step DELETE, named as the owner", async (t) => {
+test("a completion Auth answers 404 is completed with its one-step DELETE, named as the owner", async (t) => {
   const s = await setup(t);
   if (!s) return;
   const id = await s.integration();
@@ -502,7 +489,7 @@ test("an Auth whose setting was turned off while a Station was removing (404) co
   assert.deepEqual([(await s.repository.station(s.station.id)).status, ...await s.flag(id)], ["removed", "revoked", true]);
 });
 
-test("a removal Auth began that the Portal missed is followed by the next listing: removing, its integrations revoked, as the system; never with the setting off", async (t) => {
+test("a removal Auth began that the Portal missed is followed by the next listing: removing, its integrations revoked, as the system", async (t) => {
   const s = await setup(t);
   if (!s) return;
   const id = await s.integration();
@@ -519,11 +506,6 @@ test("a removal Auth began that the Portal missed is followed by the next listin
   assert.ok(s.logs.includes("Station removal begun in Portal: Auth has it removing."));
   await s.service.stations(MEMBER);
   assert.equal((await s.events("station_removing")).length, 1, "once");
-
-  const off = await setup(t, { delegatedHostWork: false, authDelegated: true });
-  await off.manage.beginStationRemoval(off.station.id, OWNER);
-  await off.service.stations(OWNER);
-  assert.equal((await off.repository.station(off.station.id)).status, "active", "with the setting off the Portal leaves it as today");
 });
 
 test("a Station Auth no longer lists, or whose origin another Station took, is gone without the two phases: everything revoked at once, only integrations with an R9 service flagged", async (t) => {
@@ -551,38 +533,6 @@ test("a Station Auth no longer lists, or whose origin another Station took, is g
   assert.deepEqual([(await s.repository.station(second.id)).status, (await s.repository.station(successor.id)).status], ["removed", "active"]);
   assert.deepEqual([await s.flag(there), await s.flag(unapproved)], [["revoked", true], ["revoked", false]]);
   assert.ok(s.logs.includes("Station removed in Portal: its origin belongs to another Station at Auth."));
-});
-
-test("with the setting off, a Station Auth no longer lists is removed as today: one revoking stays revoking, nothing is flagged", async (t) => {
-  const s = await setup(t, { delegatedHostWork: false, authDelegated: false });
-  if (!s) return;
-  const approved = await s.integration();
-  const revoking = await s.integration();
-  await s.service.revoke(OWNER, revoking);
-  s.authStation().status = "removed";
-  await s.service.stations(OWNER);
-  assert.deepEqual([await s.flag(approved), await s.flag(revoking)], [["revoked", false], ["revoking", false]]);
-  assert.equal(await s.service.completeRemovals(), 0, "nothing to complete");
-});
-
-test("with the Portal's setting turned off meanwhile, the removals it began still complete: after a legacy final report, and at the hourly check", async (t) => {
-  const s = await setup(t);
-  if (!s) return;
-  const reported = await s.integration();
-  const second = await s.register(OWNER, "https://two.example");
-  const silent = await s.integration(OWNER, { stationId: second.id });
-  await s.service.removeStation(OWNER, s.station.id);
-  await s.service.removeStation(OWNER, second.id);
-  const off = s.open({ delegatedHostWork: false });
-  // With the setting off a report with a reportId is 400; the legacy revoked report ends the revocation, and the removal.
-  assert.equal((await off.report(s.station.reportClientId, { integrationId: reported, state: "revoked" })).state, "revoked");
-  assert.equal((await s.repository.station(s.station.id)).status, "removed");
-  assert.deepEqual(await s.flag(reported), ["revoked", false]);
-  s.clock.now += 26 * HOUR;
-  assert.equal(await off.completeRemovals(), 1);
-  assert.equal((await s.repository.station(second.id)).status, "removed");
-  assert.deepEqual(await s.flag(silent), ["revoked", true], "flagged in the Portal's record; shown once the setting is on again");
-  assert.equal(Object.hasOwn((await off.integrations(OWNER)).integrations.find((entry) => entry.id === silent), "pendingHostRevocation"), false, "with the setting off no view shows it");
 });
 
 test("a removal completes 26 hours after it began without the Station reporting, also when the owner's account is disabled meanwhile", async (t) => {
@@ -634,20 +584,6 @@ test("a removing Station Auth no longer lists (it completed the removal, the Por
   assert.deepEqual([(await s.events("station_removed")).length, await s.service.completeRemovals()], [1, 0], "once");
 });
 
-test("a removing Station Auth no longer lists is completed with the setting off too, and the hourly check finds nothing left", async (t) => {
-  const s = await setup(t);
-  if (!s) return;
-  const silent = await s.integration();
-  await s.service.removeStation(OWNER, s.station.id);
-  s.authStation().status = "removed";
-  const off = s.open({ delegatedHostWork: false });
-  await off.stations(OWNER);
-  assert.equal((await s.repository.station(s.station.id)).status, "removed");
-  assert.deepEqual(await s.flag(silent), ["revoked", true], "flagged in the Portal's record, shown once the setting is on again");
-  assert.deepEqual((await s.events("station_removed")).map((event) => event.reason), ["removal_completed"]);
-  assert.equal(await off.completeRemovals(), 0);
-});
-
 test("a member's listing without a Station the Portal has removing never records member_removed: the owner's listing completes the removal", async (t) => {
   const s = await setup(t);
   if (!s) return;
@@ -681,7 +617,7 @@ test("a removing Station whose origin another Station took at Auth is retired by
   assert.equal((await s.events("station_removed")).length, 1, "the owner's listing finds it removed already");
 });
 
-test("with the setting turned off meanwhile, a removing Station whose origin another Station took (a new registration, or a listing's successor) still ends removed with its revoking integrations revoked and flagged", async (t) => {
+test("a removing Station whose origin another Station took (a new registration, or a listing's successor) ends removed with its revoking integrations revoked and flagged", async (t) => {
   const s = await setup(t);
   if (!s) return;
   const silent = await s.integration();
@@ -692,14 +628,13 @@ test("with the setting turned off meanwhile, a removing Station whose origin ano
   await s.service.removeStation(OWNER, second.id);
   s.authStation().status = "removed";
   s.authStation(second.id).status = "removed";
-  const off = s.open({ delegatedHostWork: false });
   // A registration at the first origin.
-  const successor = await s.register(STRANGER, "https://one.example", off);
+  const successor = await s.register(STRANGER, "https://one.example");
   assert.deepEqual([(await s.repository.station(s.station.id)).status, (await s.repository.station(successor.id)).status], ["removed", "active"]);
   assert.deepEqual([await s.flag(silent), await s.flag(waiting)], [["revoked", true], ["revoked", false]]);
   // A listing at the second: Auth gave the origin to another account's new Station.
   const listed = await s.manage.registerStation({ origin: "https://two.example", owner: STRANGER, reportKey: {}, actor: STRANGER });
-  await off.stations(STRANGER);
+  await s.service.stations(STRANGER);
   assert.deepEqual([(await s.repository.station(second.id)).status, (await s.repository.station(listed.id)).status], ["removed", "active"]);
   assert.deepEqual(await s.flag(there), ["revoked", true]);
   assert.deepEqual((await s.events("station_removed")).map((event) => [event.station_id, event.reason, event.details]), [
@@ -707,7 +642,7 @@ test("with the setting turned off meanwhile, a removing Station whose origin ano
   ], "one removal_completed event each");
 });
 
-test("an owner's listing decides on the Station as it is under the lock, whatever its setting: one the Portal began removing since it was read is completed with flags", async (t) => {
+test("an owner's listing decides on the Station as it is under the lock: one the Portal began removing since it was read is completed with flags", async (t) => {
   const armed = { run: null };
   const s = await setup(t, {
     wrap: (repository) => ({
@@ -723,9 +658,8 @@ test("an owner's listing decides on the Station as it is under the lock, whateve
   if (!s) return;
   const id = await s.integration();
   s.authStation().status = "removed";
-  const off = s.open({ delegatedHostWork: false });
   armed.run = () => s.repository.markStationRemoving(s.station.id, s.clock.now);
-  await off.stations(OWNER);
+  await s.service.stations(OWNER);
   assert.deepEqual([(await s.repository.station(s.station.id)).status, await s.flag(id)], ["removed", ["revoked", true]]);
   assert.deepEqual((await s.events("station_removed")).map((event) => [event.reason, event.details]), [["removal_completed", { completedBy: "auth_removed", pendingHostRevocation: 1 }]]);
 });
@@ -818,21 +752,6 @@ test("Astation's native revoke of an integration pending host revocation clears 
   assert.deepEqual((await s.events("integration_revoked_natively")).map((event) => event.integration_id), [mine, kept, raced]);
   assert.deepEqual([s.asked("changeIntegration"), s.notified], [changes, []], "Auth was not asked and nobody was pushed");
   assert.equal((await listed(MEMBER, theirs)).pendingHostRevocation, true, "another owner's flag stays");
-});
-
-test("with the setting off nothing of it shows: a flagged integration has no pendingHostRevocation and the native revoke doesn't exist", async (t) => {
-  const s = await setup(t);
-  if (!s) return;
-  const id = await s.integration();
-  await s.service.removeStation(OWNER, s.station.id);
-  s.clock.now += 26 * HOUR;
-  await s.service.completeRemovals();
-  assert.deepEqual(await s.flag(id), ["revoked", true]);
-  const off = s.open({ delegatedHostWork: false });
-  const view = (await off.integrations(OWNER)).integrations.find((entry) => entry.id === id);
-  assert.deepEqual([view.state, Object.hasOwn(view, "pendingHostRevocation")], ["revoked", false]);
-  await assert.rejects(off.revokeNative(OWNER, id, { interruptRunning: true, clientId: "astation" }), refused(404, "not_found"));
-  assert.deepEqual(await s.flag(id), ["revoked", true], "the flag is as it was");
 });
 
 test("a removing Station is used for nothing else: creating an integration, sharing, member changes, its member list and a read token are 409 station_removing, before Auth", async (t) => {

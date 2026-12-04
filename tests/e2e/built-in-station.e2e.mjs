@@ -152,7 +152,7 @@ describe("The built-in Station against the real auth.agora.build", { skip: skip 
     const atAuth = (await manage("GET", "/integrations?account=" + state.adaId)).body.integrations.filter((entry) => entry.stationId === built.id);
     assert.ok(atAuth.every((entry) => entry.status === "active"), "and still active at Auth");
     assert.equal((await create(state.ada.browser)).status, 403, "new ones wait until the account is under the limit");
-    for (const entry of mine.slice(1, 3)) assert.equal((await json(await state.ada.browser.api("/api/integrations/" + entry.id + "/revoke", { method: "POST", json: {} }))).status, 200);
+    for (const entry of mine.slice(1, 3)) assert.equal((await json(await state.ada.browser.api("/api/integrations/" + entry.id + "/revoke", { method: "POST", json: { interruptRunning: false } }))).status, 200);
     assert.equal((await create(state.ada.browser)).status, 201, "under the limit again");
   });
 
@@ -161,7 +161,8 @@ describe("The built-in Station against the real auth.agora.build", { skip: skip 
     assert.equal((await meOf(cy.browser)).account.id, built.adminId);
     assert.deepEqual((await (await cy.browser.api("/api/integrations")).json()).integrations, [], "Cy owns none and sees nobody else's");
     for (const action of ["pause", "revoke"]) {
-      const answer = await json(await cy.browser.api("/api/integrations/" + state.boFirst.id + "/" + action, { method: "POST", json: {} }));
+      // A revoke says whether to interrupt running tasks (D29), which is checked before anything else.
+      const answer = await json(await cy.browser.api("/api/integrations/" + state.boFirst.id + "/" + action, { method: "POST", json: action === "revoke" ? { interruptRunning: false } : {} }));
       assert.equal(answer.status, 404, action);
     }
     const atAuth = await manage("PATCH", "/integrations/" + state.boFirst.id, { status: "paused", actor: built.adminId });

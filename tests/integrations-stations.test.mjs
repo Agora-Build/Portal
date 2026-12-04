@@ -345,10 +345,12 @@ test("unsharing by the owner or the member themself revokes that member's integr
   assert.deepEqual((await s.service.stations(MEMBER)).stations, []);
 });
 
+// The removal is two-phase (D29; integrations-removal.test.mjs has the rest): the Station is removing until its last
+// revocation is reported.
 test("removing a Station revokes all its integrations; only the owner may", async (t) => {
   const s = await setup(t);
   if (!s) return;
-  await s.register(OWNER, "https://one.example");
+  const station = await s.register(OWNER, "https://one.example");
   await s.service.share(OWNER, "st1", MEMBER);
   await seedIntegration(s.repository, "i-ready", "st1", MEMBER, "ready");
   await seedIntegration(s.repository, "i-waiting", "st1", OWNER, "awaiting_approval");
@@ -360,8 +362,8 @@ test("removing a Station revokes all its integrations; only the owner may", asyn
   assert.equal((await s.repository.station("st1")).status, "active");
   assert.deepEqual(s.notified, []);
   await s.service.removeStation(OWNER, "st1");
-  assert.deepEqual(s.notified, ["st1"], "the removed Station is pushed to once");
-  assert.equal((await s.repository.station("st1")).status, "removed");
+  assert.deepEqual(s.notified, ["st1"], "the removing Station is pushed, so it reads the revocations");
+  assert.equal((await s.repository.station("st1")).status, "removing");
   assert.equal((await s.repository.integration("i-ready")).state, "revoking");
   assert.equal((await s.repository.integration("i-waiting")).state, "revoked");
   const revoked = await s.events("integration_revoked");
@@ -369,13 +371,19 @@ test("removing a Station revokes all its integrations; only the owner may", asyn
     ["i-ready", "revoking", "station_removed", MEMBER],
     ["i-waiting", "revoked", "station_removed", OWNER]
   ]);
+  const [begun] = await s.events("station_removing");
+  assert.deepEqual([begun.station_id, begun.actor, begun.account_id], ["st1", OWNER, OWNER]);
+  // The Station's report of its last revocation completes the removal, and it is pushed once more.
+  await s.service.report(station.reportClientId, { integrationId: "i-ready", state: "revoked" });
+  assert.equal((await s.repository.station("st1")).status, "removed");
+  assert.deepEqual(s.notified, ["st1", "st1"]);
   const [removed] = await s.events("station_removed");
-  assert.deepEqual([removed.station_id, removed.actor, removed.account_id, removed.reason], ["st1", OWNER, OWNER, null]);
+  assert.deepEqual([removed.station_id, removed.actor, removed.account_id, removed.reason], ["st1", "system", OWNER, "removal_completed"]);
   assert.deepEqual((await s.service.stations(OWNER)).stations, []);
   const removedCalls = s.manage.calls.length;
   await assert.rejects(s.service.removeStation(OWNER, "st1"), refused(404, "not_found"));
   assert.equal(s.manage.calls.length, removedCalls, "a removed Station is not asked about at Auth");
-  assert.deepEqual(s.notified, ["st1"]);
+  assert.deepEqual(s.notified, ["st1", "st1"]);
 });
 
 test("an integration revoked by unsharing, removing its Station or a listing without the Station no longer says who paused it", async (t) => {

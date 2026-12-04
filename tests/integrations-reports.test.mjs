@@ -41,12 +41,12 @@ function fakePush() {
   return push;
 }
 
-async function setup(t, { delegatedHostWork = false } = {}) {
+async function setup(t) {
   const db = await testDatabase(t);
   if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return null; }
   const repository = createRepository(db);
   const clock = { now: Date.now() };
-  const manage = fakeManage({ now: () => clock.now, delegated: delegatedHostWork });
+  const manage = fakeManage({ now: () => clock.now });
   const served = { status: 200, body: "" };
   const stationFetch = { async get() { return { ...served }; } };
   const pushFetch = fakePush();
@@ -54,7 +54,7 @@ async function setup(t, { delegatedHostWork = false } = {}) {
   let counter = 0;
   const service = createIntegrationService({
     repository, db, manage, stationFetch, pushFetch, exchange: async () => ({}), now: () => clock.now, log: (line) => logged.push(line),
-    challengeValue: () => "proof-value-" + (++counter), delegatedHostWork
+    challengeValue: () => "proof-value-" + (++counter)
   });
   async function register(accountId = OWNER, origin = "https://one.example") {
     const challenge = await service.createChallenge(accountId, origin);
@@ -93,7 +93,10 @@ test("report refuses an unknown or removed Station's client and integrations of 
   await assert.rejects(s.service.report(s.station.reportClientId, { integrationId: "i-missing", state: "ready" }), refused(404, "not_found"));
   await assert.rejects(s.service.report(s.station.reportClientId, { integrationId: 7, state: "ready" }), refused(404, "not_found"));
   assert.equal((await s.repository.integration(theirs)).state, "provisioning");
+  // The two-phase removal (D29) completes with the Station's last report; from then on its client is refused.
   await s.service.removeStation(OTHER, other.id);
+  await s.service.report(other.reportClientId, { integrationId: theirs, state: "revoked" });
+  assert.equal((await s.repository.station(other.id)).status, "removed");
   await assert.rejects(s.service.report(other.reportClientId, { integrationId: theirs, state: "revoked" }), refused(403, "station"));
 });
 
@@ -172,7 +175,7 @@ test("revoked is accepted from revoking; an error about a revoked integration is
   const client = s.station.reportClientId;
   const id = await s.approved();
   await assert.rejects(s.service.report(client, { integrationId: id, state: "revoked" }), refused(409, "invalid_state"));
-  await s.service.revoke(OWNER, id);
+  await s.service.revoke(OWNER, id, { interruptRunning: false });
   const revoked = await s.service.report(client, { integrationId: id, state: "revoked" });
   assert.equal(revoked.state, "revoked");
   await s.service.report(client, { integrationId: id, state: "revoked" });
@@ -203,11 +206,12 @@ test("the feed lists only this Station's changes with current snapshots, and a f
   assert.deepEqual(Object.keys(approvedChange).sort(), ["at", "id", "integration", "integrationId", "kind", "reason", "state"]);
   assert.equal(approvedChange.state, "provisioning");
   const row = await s.repository.integration(mine);
-  assert.deepEqual(approvedChange.integration, { ownerAccount: OWNER, state: "ready", scopes: ["agent.view"], r9Svc: R9, expiresAt: row.expiresAt, quotaPerSecond: 200 });
+  assert.deepEqual(approvedChange.integration, { ownerAccount: OWNER, state: "ready", scopes: ["agent.view"], r9Svc: R9, expiresAt: row.expiresAt, quotaPerSecond: 200, held: false });
   assert.equal(Object.hasOwn(feed.changes[0], "integration"), false);
+  const gone = await s.repository.integration(theirs);
   assert.deepEqual(feed.integrations, [
-    { id: mine, ownerAccount: OWNER, state: "ready", scopes: ["agent.view"], r9Svc: R9, expiresAt: row.expiresAt, quotaPerSecond: 200 },
-    { id: theirs, ownerAccount: MEMBER, state: "revoked", scopes: ["agent.view"], r9Svc: null, expiresAt: (await s.repository.integration(theirs)).expiresAt, quotaPerSecond: 200 }
+    { id: mine, ownerAccount: OWNER, state: "ready", scopes: ["agent.view"], r9Svc: R9, expiresAt: row.expiresAt, quotaPerSecond: 200, held: false },
+    { id: theirs, ownerAccount: MEMBER, state: "revoked", scopes: ["agent.view"], r9Svc: null, expiresAt: gone.expiresAt, quotaPerSecond: 200, interruptRunning: false, revokedAt: gone.revokedAt }
   ]);
 
   const later = await s.service.changes(client, String(feed.cursor));
@@ -340,9 +344,9 @@ test("a report is not pushed back to its Station; sharing and removal are, a rem
   assert.equal((await s.repository.integration(id)).state, "revoking");
 });
 
-// D29: the Station's feed says whether a revocation interrupts running tasks (the setting on: delegatedHostWork).
-test("with the setting on, a revoked change and a stopped integration's feed entries carry interruptRunning; others do not", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+// D29: the Station's feed says whether a revocation interrupts running tasks.
+test("a revoked change and a stopped integration's feed entries carry interruptRunning; others do not", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   await s.service.share(OWNER, s.station.id, MEMBER);
@@ -354,7 +358,7 @@ test("with the setting on, a revoked change and a stopped integration's feed ent
   await s.service.revoke(OWNER, interrupted, { interruptRunning: true });
   await s.service.revoke(OWNER, kept, { interruptRunning: false });
   await s.service.unshare(OWNER, s.station.id, MEMBER);
-  // A revocation recorded before the setting has no choice recorded, which means "don't interrupt".
+  // A revocation recorded before D29 has no choice recorded, which means "don't interrupt".
   await s.db.transaction((db) => s.repository.appendEvent({ stationId: s.station.id, integrationId: before, accountId: OWNER, actor: OWNER, kind: "integration_revoked", state: "revoked", reason: "owner" }, db));
   await s.repository.updateIntegration(before, { state: "revoked", revokedAt: s.clock.now });
 
@@ -373,46 +377,9 @@ test("with the setting on, a revoked change and a stopped integration's feed ent
   assert.equal((await s.repository.integration(interrupted)).interruptRunning, true);
 });
 
-test("with the setting off, the Station's feed has no interruptRunning anywhere", async (t) => {
-  const s = await setup(t);
-  if (!s) return;
-  const id = await s.approved();
-  await s.service.revoke(OWNER, id);
-  const feed = await s.service.changes(s.station.reportClientId, 0);
-  const revoked = feed.changes.find((change) => change.kind === "integration_revoked");
-  assert.deepEqual(Object.keys(revoked).sort(), ["at", "id", "integration", "integrationId", "kind", "reason", "state"]);
-  assert.deepEqual(Object.keys(revoked.integration).sort(), ["expiresAt", "ownerAccount", "quotaPerSecond", "r9Svc", "scopes", "state"]);
-  assert.deepEqual(Object.keys(feed.integrations[0]).sort(), ["expiresAt", "id", "ownerAccount", "quotaPerSecond", "r9Svc", "scopes", "state"]);
-});
-
-test("with the setting off, the Station's feed has no held or revokedAt anywhere", async (t) => {
-  const s = await setup(t);
-  if (!s) return;
-  const client = s.station.reportClientId;
-  await s.service.share(OWNER, s.station.id, MEMBER);
-  const paused = await s.approved();
-  const disabled = await s.approved();
-  const revoking = await s.approved();
-  const revoked = await s.approved(MEMBER);
-  await s.service.pause(OWNER, paused);
-  await s.service.revoke(OWNER, revoking);
-  await s.service.revoke(MEMBER, revoked);
-  await s.service.report(client, { integrationId: revoked, state: "revoked" });
-  await s.repository.updateIntegration(disabled, { ownerDisabledAt: s.clock.now });
-  s.clock.now += 31 * DAY;
-  const feed = await s.service.changes(client, 0);
-  const entries = [...feed.integrations, ...feed.changes.filter((change) => change.integration).map((change) => change.integration)];
-  assert.ok(entries.length >= 8 && feed.integrations.length === 4);
-  for (const entry of entries) {
-    for (const key of ["held", "revokedAt", "interruptRunning"]) assert.equal(Object.hasOwn(entry, key), false, key + " on " + entry.state);
-  }
-  assert.deepEqual(feed.integrations.map((entry) => entry.state), ["expired", "expired", "revoking", "revoked"]);
-  assert.equal(Object.hasOwn(await s.service.changes(client, 0, CHECKPOINT), "checkpoint"), false, "and no checkpoint to carry them");
-});
-
 // D29: the later "interrupt running tasks" is a change in the Station's feed, pushed like the others.
-test("with the setting on, an interrupt is pushed and is a feed change with interruptRunning: true, its integration carrying it too", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("an interrupt is pushed and is a feed change with interruptRunning: true, its integration carrying it too", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   await s.service.share(OWNER, s.station.id, MEMBER);
@@ -447,8 +414,8 @@ test("with the setting on, an interrupt is pushed and is a feed change with inte
   assert.deepEqual(later.changes.map((change) => change.kind), ["integration_interrupt_requested", "integration_interrupt_requested"]);
 });
 
-test("with the setting on, a Station's report answer stays as it is today: no revokedAt or interruptRunning", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("a Station's report answer stays as it is today: no revokedAt or interruptRunning", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   const id = await s.approved();
@@ -464,7 +431,7 @@ test("with the setting on, a Station's report answer stays as it is today: no re
   assert.deepEqual([own.interruptRunning, typeof own.revokedAt], [true, "string"]);
 });
 
-// D29 Phase B: a Station's two revocation reports, idempotent by their reportId (the setting on: delegatedHostWork).
+// D29 Phase B: a Station's two revocation reports, idempotent by their reportId.
 const REPORT_ID = (n) => "rep:" + n.toString(16).padStart(64, "0");
 const RECORD_ID = (n) => "0f8a1b2c-3d4e-4f50-8a6b-" + n.toString(16).padStart(12, "0");
 const appliedReport = (integrationId, n, host = "laptop") => ({ integrationId, state: "revocation_applied", reportId: REPORT_ID(n), host, recordId: RECORD_ID(n) });
@@ -483,8 +450,8 @@ const ownView = async (s, id, accountId = OWNER) => (await s.service.integration
 const savedReports = async (s) => (await s.db.pool.query("SELECT station_id, report_id, integration_id FROM station_reports ORDER BY report_id")).rows;
 const recordedHosts = async (s, id) => (await s.db.pool.query("SELECT host, record_id, report_id FROM revocation_hosts WHERE integration_id = $1 ORDER BY host", [id])).rows;
 
-test("with the setting on, revocation_applied records a host once, pushes nothing and answers as any report does", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("revocation_applied records a host once, pushes nothing and answers as any report does", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   const id = await revoking(s);
@@ -524,7 +491,7 @@ test("with the setting on, revocation_applied records a host once, pushes nothin
 });
 
 test("revocation_applied needs a revoking or revoked integration of this Station and a refused report records nothing", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   const live = await s.approved();
@@ -554,8 +521,8 @@ test("revocation_applied needs a revoking or revoked integration of this Station
   await assert.rejects(s.service.report(client, appliedReport(theirs, 2)), refused(409, "report_id_reused"), "this Station's id 2 is its own report, whatever another Station did with 2");
 });
 
-test("with the setting on, the new reports are validated in order: shape, state, reportId, then the kind's fields", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("the new reports are validated in order: shape, state, reportId, then the kind's fields", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   const id = await revoking(s);
@@ -612,7 +579,7 @@ test("with the setting on, the new reports are validated in order: shape, state,
 });
 
 test("a final revoked report moves a revoking integration to revoked with its outcome, once", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   const id = await revoking(s);
@@ -641,7 +608,7 @@ test("a final revoked report moves a revoking integration to revoked with its ou
 });
 
 test("a final with deadline_passed names the hosts that didn't confirm; a late per-host report lowers the count", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   const id = await revoking(s);
@@ -670,7 +637,7 @@ test("a final with deadline_passed names the hosts that didn't confirm; a late p
 });
 
 test("a final after a legacy revoked records the outcome with no second event", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   const id = await revoking(s);
@@ -692,7 +659,7 @@ test("a final after a legacy revoked records the outcome with no second event", 
 });
 
 test("a final is refused on an integration that is not being revoked, and records nothing", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   const live = await s.approved();
@@ -713,7 +680,7 @@ test("a final is refused on an integration that is not being revoked, and record
 });
 
 test("a retry racing itself is recorded once and both calls get the same answer", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   const id = await revoking(s);
@@ -733,7 +700,7 @@ test("a retry racing itself is recorded once and both calls get the same answer"
 });
 
 test("the integration views count a stopped integration's revocation, for its owner and its Station's owner", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   await s.service.share(OWNER, s.station.id, MEMBER);
@@ -755,28 +722,8 @@ test("the integration views count a stopped integration's revocation, for its ow
   assert.equal(Object.hasOwn(await s.service.pause(OWNER, live), "revocation"), false);
 });
 
-test("with the setting off, the new reports are unknown fields and a revoked view has no revocation", async (t) => {
+test("today's reports behave as before, and a legacy report is not kept by id", async (t) => {
   const s = await setup(t);
-  if (!s) return;
-  const client = s.station.reportClientId;
-  const id = await s.approved();
-  await s.service.revoke(OWNER, id);
-  for (const body of [appliedReport(id, 1), finalReport(id, 2), { integrationId: id, state: "revoked", reportId: REPORT_ID(3) }, { integrationId: id, state: "revoked", outcome: "all_applied", pendingHosts: [] }, { integrationId: id, state: "revoked", host: "laptop" }]) {
-    await assert.rejects(s.service.report(client, body), (error) => refused(400, "report")(error) && error.message === "Send a report as { integrationId, state, reason }.", JSON.stringify(body));
-  }
-  await assert.rejects(s.service.report(client, { integrationId: id, state: "revocation_applied" }), refused(400, "state"));
-  assert.deepEqual(await savedReports(s), []);
-  assert.equal((await s.repository.integration(id)).state, "revoking");
-  // Today's report, unchanged.
-  const revoked = await s.service.report(client, { integrationId: id, state: "revoked" });
-  assert.equal(revoked.state, "revoked");
-  assert.equal(Object.hasOwn(revoked, "revocation"), false);
-  assert.equal(Object.hasOwn(await ownView(s, id), "revocation"), false);
-  assert.equal((await s.repository.integration(id)).revocationOutcome, null);
-});
-
-test("with the setting on, today's reports behave as before, and a legacy report is not kept by id", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
   if (!s) return;
   const client = s.station.reportClientId;
   const id = await s.approved();
@@ -795,8 +742,7 @@ test("with the setting on, today's reports behave as before, and a legacy report
 
 // The exact-cursor checkpoint (D29), GET /api/v1/stations/changes?checkpoint=1: the Station's newest event id, every
 // integration on it in any state and, for the built-in Station, the account availability and the bindings, read in one
-// repeatable read transaction. service.changes(client, cursor, { checkpoint: true }) is what the route calls with the
-// setting on.
+// repeatable read transaction. service.changes(client, cursor, { checkpoint: true }) is what the route calls.
 const CHECKPOINT = { checkpoint: true };
 const ADMIN = "ab" + "0".repeat(25) + "4";
 const DISABLED = "ab" + "0".repeat(25) + "5";
@@ -824,7 +770,7 @@ async function readAuthFeed(s) {
 const newestEvent = async (s, stationId) => Number((await s.db.pool.query("SELECT max(id) AS id FROM integration_events WHERE station_id = $1", [stationId])).rows[0].id);
 
 test("the checkpoint's cursor is the Station's newest event, it lists every integration in any state with revokedAt on the stopped ones, and resuming at the cursor delivers only later changes", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   const live = await s.approved();
@@ -887,13 +833,13 @@ test("the checkpoint's cursor is the Station's newest event, it lists every inte
 });
 
 test("a Station with nothing yet, and a checkpoint that is not asked for, answer as they should", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const empty = await s.register(OTHER, "https://two.example");
   const first = await s.service.changes(empty.reportClientId, "0", CHECKPOINT);
   assert.deepEqual(first, { changes: [], cursor: await s.repository.latestCursor(empty.id), checkpoint: { at: ISO(s.clock.now), integrations: [] } });
   assert.ok(first.cursor > 0, "its registration is its first event");
-  // Not asked for (or asked for as false): the feed as it was, with the setting on.
+  // Not asked for (or asked for as false): the feed as it was.
   const id = await s.approved();
   for (const options of [undefined, {}, { checkpoint: false }]) {
     const feed = await s.service.changes(s.station.reportClientId, "0", options);
@@ -924,8 +870,8 @@ const heldAs = async (s, id) => {
   return [seen.change.state, seen.change.held];
 };
 
-test("with the setting on, an integration that isn't stopped says whether it is held, whatever its expiry: paused by anyone, or its owner disabled", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("an integration that isn't stopped says whether it is held, whatever its expiry: paused by anyone, or its owner disabled", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   await s.service.share(OWNER, s.station.id, MEMBER);
@@ -965,8 +911,8 @@ test("with the setting on, an integration that isn't stopped says whether it is 
   assert.equal(typeof feed.held, "boolean");
 });
 
-test("with the setting on, a stopped integration has no held, and its revokedAt is the first revocation's time on the change, the cursor-0 entry and the checkpoint", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("a stopped integration has no held, and its revokedAt is the first revocation's time on the change, the cursor-0 entry and the checkpoint", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   const revoking = await s.approved();
@@ -1011,7 +957,7 @@ test("with the setting on, a stopped integration has no held, and its revokedAt 
 });
 
 test("the built-in Station's checkpoint has the accounts and the bindings: complete follows the baseline, disabled follows availability", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const built = await builtIn(s);
   const client = built.reportClientId;
@@ -1056,7 +1002,7 @@ test("the built-in Station's checkpoint has the accounts and the bindings: compl
 });
 
 test("the built-in Station's bindings are its own last reported ones, in the contract's shape and in R9 account order", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const built = await builtIn(s);
   const save = (stationId, fields) => s.db.transaction((client) => s.repository.saveBinding({
@@ -1081,7 +1027,7 @@ test("the built-in Station's bindings are its own last reported ones, in the con
 });
 
 test("during a rebuild the checkpoint says not complete and its disabled accounts are the live table, not the rebuild", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const built = await builtIn(s);
   const checkpoint = async () => s.service.changes(built.reportClientId, "0", CHECKPOINT);
@@ -1112,7 +1058,7 @@ test("during a rebuild the checkpoint says not complete and its disabled account
 });
 
 test("the checkpoint is one snapshot: a writer inside its transaction shows in neither the cursor nor the rows, and its event comes after the cursor", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   const id = await s.approved();
@@ -1137,7 +1083,7 @@ test("the checkpoint is one snapshot: a writer inside its transaction shows in n
   };
   const writer = createIntegrationService({
     repository: holding, db: s.db, manage: s.manage, stationFetch: { async get() { return { status: 404, body: "" }; } }, pushFetch: s.pushFetch,
-    exchange: async () => ({}), now: () => s.clock.now, log: () => {}, delegatedHostWork: true
+    exchange: async () => ({}), now: () => s.clock.now, log: () => {}
   });
   // A failing assertion must not leave the writer's transaction held: the database's close waits for it.
   try {
@@ -1173,7 +1119,7 @@ test("the checkpoint is one snapshot: a writer inside its transaction shows in n
 });
 
 test("commits made between the checkpoint's own reads show in none of them", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const built = await builtIn(s);
   const created = await s.service.createIntegration(OWNER, { stationId: built.id, name: "Hosted", scopes: [], publicJwk: publicJwk() });
@@ -1208,7 +1154,7 @@ test("commits made between the checkpoint's own reads show in none of them", asy
   }
   const reader = createIntegrationService({
     repository: reading, db: s.db, manage: s.manage, stationFetch: { async get() { return { status: 404, body: "" }; } }, pushFetch: s.pushFetch,
-    exchange: async () => ({}), now: () => s.clock.now, log: () => {}, delegatedHostWork: true
+    exchange: async () => ({}), now: () => s.clock.now, log: () => {}
   });
   const answer = await reader.changes(built.reportClientId, "0", CHECKPOINT);
   assert.deepEqual(ran, ["latestCursor", "integrationsOnStation", "disabledAccountList"], "each of the writers ran between the reads");
@@ -1219,19 +1165,6 @@ test("commits made between the checkpoint's own reads show in none of them", asy
   assert.deepEqual([after.checkpoint.accounts, after.checkpoint.bindings.length, after.checkpoint.integrations.map((entry) => entry.state)], [{ complete: true, disabled: [DISABLED, DISABLED_TOO] }, 1, ["revoked"]]);
   assert.ok((await s.service.changes(built.reportClientId, String(before.cursor))).changes.some((change) => change.kind === "integration_revoked"));
   await reader._pushesIdle();
-});
-
-test("with the setting off, asking for a checkpoint is ignored: the answer is today's cursor-0 answer", async (t) => {
-  const s = await setup(t);
-  if (!s) return;
-  const client = s.station.reportClientId;
-  const id = await s.approved();
-  await s.service.report(client, { integrationId: id, state: "ready" });
-  const today = await s.service.changes(client, "0");
-  assert.equal(Object.hasOwn(today, "checkpoint"), false);
-  assert.deepEqual(await s.service.changes(client, "0", CHECKPOINT), today);
-  assert.deepEqual(await s.service.changes(client, String(today.cursor), CHECKPOINT), await s.service.changes(client, String(today.cursor)));
-  await assert.rejects(s.service.changes(client, String(today.cursor + 1), CHECKPOINT), refused(409, "cursor_ahead"), "the cursor check stays");
 });
 
 // The built-in Station's two binding reports (D29, Portal issue 41 §3): binding_changed, with versions that rise for each R9
@@ -1259,8 +1192,8 @@ async function assertNothingRecorded(s, label = "") {
   for (const table of ["station_reports", "station_bindings", "binding_attempts"]) assert.equal(await countOf(s, table), 0, table + " " + label);
 }
 
-test("with the setting on, the built-in Station's binding reports are validated: shape, reportId, then each field in order", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("the built-in Station's binding reports are validated: shape, reportId, then each field in order", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const built = await builtIn(s);
   const client = built.reportClientId;
@@ -1334,7 +1267,7 @@ test("with the setting on, the built-in Station's binding reports are validated:
 // A trusted Station's clock may run ahead, but a time far in the future could keep a notice at the top of the page for good,
 // so a binding_attempt dated more than an hour after the Portal's own clock is refused as an invalid attemptedAt.
 test("a binding_attempt dated more than an hour after the Portal's clock is 400 attempted_at, with the same message", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const built = await builtIn(s);
   const send = (body) => s.service.report(built.reportClientId, body);
@@ -1363,7 +1296,7 @@ test("a binding_attempt dated more than an hour after the Portal's clock is 400 
 });
 
 test("a custom Station's binding reports are 403 forbidden, and nothing is recorded", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   const events = await countOf(s, "integration_events");
@@ -1382,7 +1315,7 @@ test("a custom Station's binding reports are 403 forbidden, and nothing is recor
 });
 
 test("a malformed binding report from a custom Station is 400, not 403: the body is validated before who sent it", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const client = s.station.reportClientId;
   const refusedShape = (error) => refused(400, "report")(error) && error.message === BINDING_FORMS;
@@ -1400,7 +1333,7 @@ test("a malformed binding report from a custom Station is 400, not 403: the body
 });
 
 test("binding versions rise for each R9 account and genesis; the same version with the same binding changes nothing; any other not-newer one is 409 binding_version", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const built = await builtIn(s);
   const client = built.reportClientId;
@@ -1467,7 +1400,7 @@ test("binding versions rise for each R9 account and genesis; the same version wi
 });
 
 test("a binding report's reportId: the same id with the same body is the recorded answer, with another body 409 report_id_reused", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const built = await builtIn(s);
   const client = built.reportClientId;
@@ -1511,7 +1444,7 @@ test("a binding report's reportId: the same id with the same body is the recorde
 });
 
 test("a retry of a binding report racing itself is recorded once and both calls get the same answer", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const built = await builtIn(s);
   const body = changedReport(1, { version: 4 });
@@ -1528,7 +1461,7 @@ test("a retry of a binding report racing itself is recorded once and both calls 
 });
 
 test("a binding report shows in the built-in Station's checkpoint, in the contract's shape, and moves no cursor", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const built = await builtIn(s);
   const client = built.reportClientId;
@@ -1556,7 +1489,7 @@ test("a binding report shows in the built-in Station's checkpoint, in the contra
 });
 
 test("a stopped integration revoked before migration 004 (revoked_at null) shows revokedAt: null in the checkpoint", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const id = await s.approved();
   await s.service.revoke(OWNER, id, { interruptRunning: false });
@@ -1566,7 +1499,7 @@ test("a stopped integration revoked before migration 004 (revoked_at null) shows
 });
 
 test("a binding attempt is recorded, listed only on the page of the account it protects, for 30 days, and names no other account", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const built = await builtIn(s);
   const client = built.reportClientId;
@@ -1632,7 +1565,7 @@ test("a binding attempt is recorded, listed only on the page of the account it p
 });
 
 test("the browser list shows at most the 50 newest notices; every attempt is kept", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const built = await builtIn(s);
   const T = s.clock.now;
@@ -1654,23 +1587,4 @@ test("the browser list shows at most the 50 newest notices; every attempt is kep
   s.clock.now = T + 30 * DAY - 30 * 1000;
   const later = (await s.service.stations(OWNER)).notices;
   assert.deepEqual([later.length, later[0].attemptedAt, later.at(-1).attemptedAt], [31, ISO(T), ISO(T - 30 * 1000)], "31 are inside the 30 days, all shown");
-});
-
-test("with the setting off, the binding reports are 400 report, nothing is recorded, and the browser list has no notices", async (t) => {
-  const s = await setup(t);
-  if (!s) return;
-  const built = await builtIn(s);
-  for (const client of [built.reportClientId, s.station.reportClientId]) {
-    for (const body of [changedReport(1), attemptReport(2, s.clock.now)]) {
-      await assert.rejects(s.service.report(client, body), (error) => refused(400, "report")(error) && error.message === "Send a report as { integrationId, state, reason }.", body.state);
-    }
-    // Even a body of today's own fields: the state is not one of today's.
-    await assert.rejects(s.service.report(client, { integrationId: "i-1", state: "binding_changed" }), refused(400, "state"));
-    await assert.rejects(s.service.report(client, { integrationId: "i-1", state: "binding_attempt", reason: "bound_elsewhere" }), refused(400, "state"));
-  }
-  await assertNothingRecorded(s);
-  assert.equal(Object.hasOwn(await s.service.stations(OWNER), "notices"), false);
-  // Rows the table might hold are not shown with the setting off.
-  await s.db.transaction((client) => s.repository.saveBindingAttempt({ stationId: built.id, reportId: "x", accountId: OWNER, r9AccountId: R9_ACCOUNT, genesisHash: GENESIS, reason: "bound_elsewhere", attemptedAt: s.clock.now }, client));
-  assert.deepEqual(Object.keys(await s.service.stations(OWNER)).sort(), ["stale", "stations"]);
 });

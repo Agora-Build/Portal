@@ -15,14 +15,12 @@ const R9 = "a".repeat(64);
 
 const publicJwk = () => generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ format: "jwk" });
 
-// `delegatedHostWork` turns the setting on in the service (D29), and Auth's side with it unless `authDelegated` says
-// otherwise (an Auth with its setting off refuses interruptRunning).
-async function setup(t, { wrap = (repository) => repository, delegatedHostWork = false, authDelegated = delegatedHostWork } = {}) {
+async function setup(t, { wrap = (repository) => repository } = {}) {
   const db = await testDatabase(t);
   if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return null; }
   const repository = createRepository(db);
   const clock = { now: Date.now() };
-  const manage = fakeManage({ now: () => clock.now, delegated: authDelegated });
+  const manage = fakeManage({ now: () => clock.now });
   const served = { status: 200, body: "" };
   const stationFetch = { async get() { return { ...served }; } };
   const notified = [];
@@ -31,7 +29,7 @@ async function setup(t, { wrap = (repository) => repository, delegatedHostWork =
   let asked = 0;
   const service = createIntegrationService({
     repository: wrap(repository), db, manage, stationFetch, exchange: async () => ({}), now: () => clock.now, log: (line) => logs.push(line),
-    challengeValue: () => "proof-value-" + (++counter), notify: (stationId) => notified.push(stationId), authChanged: () => { asked += 1; }, delegatedHostWork
+    challengeValue: () => "proof-value-" + (++counter), notify: (stationId) => notified.push(stationId), authChanged: () => { asked += 1; }
   });
   async function register(accountId = OWNER, origin = "https://one.example") {
     const challenge = await service.createChallenge(accountId, origin);
@@ -53,7 +51,7 @@ const refused = (status, code) => (error) => {
   return true;
 };
 
-// With the setting on, removing a Station begins its two-phase removal (D29). This ends it as a Station that passed every
+// Removing a Station begins its two-phase removal (D29). This ends it as a Station that passed every
 // revocation on to its hosts does: a final report (all applied) for each integration still revoking, the last of which
 // completes the removal.
 async function finishRemoval(s, stationId) {
@@ -186,13 +184,13 @@ test("revoke: awaiting_approval becomes revoked, ready becomes revoking, and a s
   const waiting = await s.create();
   const live = await s.create();
   await s.repository.updateIntegration(live.id, { state: "ready" });
-  assert.equal((await s.service.revoke(OWNER, waiting.id)).state, "revoked");
-  assert.equal((await s.service.revoke(OWNER, live.id)).state, "revoking");
+  assert.equal((await s.service.revoke(OWNER, waiting.id, { interruptRunning: false })).state, "revoked");
+  assert.equal((await s.service.revoke(OWNER, live.id, { interruptRunning: false })).state, "revoking");
   assert.equal(s.record(live.id).status, "revoked");
   const calls = s.authCalls("changeIntegration");
   const notified = s.notified.length;
-  assert.equal((await s.service.revoke(OWNER, live.id)).state, "revoking");
-  assert.equal((await s.service.revoke(OWNER, waiting.id)).state, "revoked");
+  assert.equal((await s.service.revoke(OWNER, live.id, { interruptRunning: false })).state, "revoking");
+  assert.equal((await s.service.revoke(OWNER, waiting.id, { interruptRunning: false })).state, "revoked");
   assert.equal(s.authCalls("changeIntegration"), calls);
   assert.equal(s.notified.length, notified);
   assert.deepEqual((await s.events("integration_revoked")).map((event) => [event.state, event.reason]), [["revoked", "owner"], ["revoking", "owner"]]);
@@ -212,7 +210,7 @@ test("the Station owner may pause and revoke a member's integration; a stranger 
   const calls = s.manage.calls.length;
   const events = (await s.events()).length;
   for (const call of [
-    () => s.service.pause(STRANGER, id), () => s.service.revoke(STRANGER, id), () => s.service.resume(STRANGER, id),
+    () => s.service.pause(STRANGER, id), () => s.service.revoke(STRANGER, id, { interruptRunning: false }), () => s.service.resume(STRANGER, id),
     () => s.service.renew(STRANGER, id, { expiresInDays: 10 }), () => s.service.settings(STRANGER, id, { quotaPerSecond: 5 }),
     () => s.service.rotateKey(STRANGER, id, { publicJwk: publicJwk() }), () => s.service.approve(STRANGER, id, { r9Svc: R9 }),
     () => s.service.history(STRANGER, id)
@@ -232,7 +230,7 @@ test("the Station owner may pause and revoke a member's integration; a stranger 
   for (const call of [() => s.service.renew(OWNER, id, { expiresInDays: 10 }), () => s.service.settings(OWNER, id, { quotaPerSecond: 5 }), () => s.service.rotateKey(OWNER, id, { publicJwk: publicJwk() })]) {
     await assert.rejects(call(), refused(403, "forbidden"));
   }
-  assert.equal((await s.service.revoke(OWNER, id)).state, "revoking");
+  assert.equal((await s.service.revoke(OWNER, id, { interruptRunning: false })).state, "revoking");
   assert.deepEqual((await s.events()).slice(-2).map((event) => [event.kind, event.actor, event.account_id, event.reason]), [
     ["integration_paused", OWNER, MEMBER, "station_owner"], ["integration_revoked", OWNER, MEMBER, "station_owner"]
   ]);
@@ -459,7 +457,7 @@ test("plan limits on the built-in Station: Basic 4, Premium 10, Principal and Fe
   for (let i = 0; i < 5; i += 1) await s.create(OWNER); // custom Stations are never capped
   await s.service.pause(OWNER, ids[0]);
   await assert.rejects(onBuiltIn(s, built, OWNER, "basic"), refused(403, "plan_limit"), "a paused one still counts");
-  await s.service.revoke(OWNER, ids[1]);
+  await s.service.revoke(OWNER, ids[1], { interruptRunning: false });
   ids.push((await onBuiltIn(s, built, OWNER, "basic")).id); // a revoked one frees a place
   await assert.rejects(onBuiltIn(s, built, OWNER, "basic"), refused(403, "plan_limit"));
   s.clock.now += 2 * DAY;
@@ -478,48 +476,36 @@ test("plan limits on the built-in Station: Basic 4, Premium 10, Principal and Fe
 });
 
 // D29 Phase B: Auth has already revoked a `revoking` integration and issues it no token, but it can stay `revoking` for
-// 24 hours or more, until its Station sends the final report. With the setting on it no longer holds a plan place;
-// with it off it does, as it always has.
-for (const delegated of [true, false]) {
-  test("plan limits: a revoking integration " + (delegated ? "frees its place at once with the setting on" : "still holds its place with the setting off"), async (t) => {
-    const s = await setup(t, { delegatedHostWork: delegated });
-    if (!s) return;
-    const built = await builtIn(s);
-    const refusedAtLimit = (label) => assert.rejects(onBuiltIn(s, built, OWNER, "basic"), refused(403, "plan_limit"), label);
-    const revoke = async (id) => {
-      await s.repository.updateIntegration(id, { state: "ready" });
-      return s.service.revoke(OWNER, id, delegated ? { interruptRunning: false } : undefined);
-    };
-    // Creation: four live ones fill Basic.
-    const ids = [];
-    for (let i = 0; i < 4; i += 1) ids.push((await onBuiltIn(s, built, OWNER, "basic")).id);
-    await refusedAtLimit("at the limit");
-    assert.equal((await revoke(ids[0])).state, "revoking", "the Station has not confirmed");
-    if (delegated) {
-      ids.push((await onBuiltIn(s, built, OWNER, "basic")).id);
-      await refusedAtLimit("four live ones again");
-    } else {
-      await refusedAtLimit("a revoking one counts");
-    }
-    // The final report moves it to revoked, which frees the place either way.
-    await s.repository.updateIntegration(ids[0], { state: "revoked" });
-    if (!delegated) ids.push((await onBuiltIn(s, built, OWNER, "basic")).id);
-    await refusedAtLimit("a revoked one never counts");
-    // Renewal: an expired one renewing counts as a creation, so a revoking one frees its place there too.
-    const separate = MEMBER;
-    const old = (await onBuiltIn(s, built, separate, "basic", { expiresInDays: 1 })).id;
-    s.clock.now += 2 * DAY;
-    const fresh = [];
-    for (let i = 0; i < 4; i += 1) fresh.push((await onBuiltIn(s, built, separate, "basic")).id);
-    await s.repository.updateIntegration(fresh[0], { state: "ready" });
-    assert.equal((await s.service.revoke(separate, fresh[0], delegated ? { interruptRunning: false } : undefined)).state, "revoking");
-    if (delegated) {
-      assert.equal((await s.service.renew(separate, old, { expiresInDays: 30 }, { plan: "basic" })).state, "awaiting_approval", "the revoking one's place goes to the renewal");
-    } else {
-      await assert.rejects(s.service.renew(separate, old, { expiresInDays: 30 }, { plan: "basic" }), refused(403, "plan_limit"), "a revoking one counts");
-    }
-  });
-}
+// 24 hours or more, until its Station sends the final report. It no longer holds a plan place.
+test("plan limits: a revoking integration frees its place at once", async (t) => {
+  const s = await setup(t);
+  if (!s) return;
+  const built = await builtIn(s);
+  const refusedAtLimit = (label) => assert.rejects(onBuiltIn(s, built, OWNER, "basic"), refused(403, "plan_limit"), label);
+  const revoke = async (id) => {
+    await s.repository.updateIntegration(id, { state: "ready" });
+    return s.service.revoke(OWNER, id, { interruptRunning: false });
+  };
+  // Creation: four live ones fill Basic.
+  const ids = [];
+  for (let i = 0; i < 4; i += 1) ids.push((await onBuiltIn(s, built, OWNER, "basic")).id);
+  await refusedAtLimit("at the limit");
+  assert.equal((await revoke(ids[0])).state, "revoking", "the Station has not confirmed");
+  ids.push((await onBuiltIn(s, built, OWNER, "basic")).id);
+  await refusedAtLimit("four live ones again");
+  // The final report moves it to revoked, which never counts either.
+  await s.repository.updateIntegration(ids[0], { state: "revoked" });
+  await refusedAtLimit("a revoked one never counts");
+  // Renewal: an expired one renewing counts as a creation, so a revoking one frees its place there too.
+  const separate = MEMBER;
+  const old = (await onBuiltIn(s, built, separate, "basic", { expiresInDays: 1 })).id;
+  s.clock.now += 2 * DAY;
+  const fresh = [];
+  for (let i = 0; i < 4; i += 1) fresh.push((await onBuiltIn(s, built, separate, "basic")).id);
+  await s.repository.updateIntegration(fresh[0], { state: "ready" });
+  assert.equal((await s.service.revoke(separate, fresh[0], { interruptRunning: false })).state, "revoking");
+  assert.equal((await s.service.renew(separate, old, { expiresInDays: 30 }, { plan: "basic" })).state, "awaiting_approval", "the revoking one's place goes to the renewal");
+});
 
 test("two creations racing on the built-in Station can't both pass the plan limit", async (t) => {
   const s = await setup(t);
@@ -549,7 +535,7 @@ test("renewing an expired integration on the built-in Station counts as adding o
   assert.equal((await s.service.integrations(OWNER)).integrations.find((entry) => entry.id === old[0]).state, "expired");
   const live = await s.service.renew(OWNER, fresh[0], { expiresInDays: 60 }, { plan: "basic" });
   assert.equal(live.expiresAt, new Date(s.clock.now + 60 * DAY).toISOString(), "a live one renews at the limit");
-  await s.service.revoke(OWNER, fresh[1]);
+  await s.service.revoke(OWNER, fresh[1], { interruptRunning: false });
   const renewed = await s.service.renew(OWNER, old[0], { expiresInDays: 30 }, { plan: "basic" });
   assert.deepEqual([renewed.state, renewed.expiresAt], ["awaiting_approval", new Date(s.clock.now + 30 * DAY).toISOString()], "under the limit an expired one renews");
   await assert.rejects(s.service.renew(OWNER, old[1], { expiresInDays: 30 }, { plan: "basic" }), refused(403, "plan_limit"));
@@ -617,7 +603,7 @@ test("an Agora.Build admin is just another account in the Portal: their own inte
   const own = await onBuiltIn(s, built, ADMIN);
   assert.deepEqual((await s.service.integrations(ADMIN)).integrations.map((entry) => [entry.id, entry.role]), [[own.id, "owner"]]);
   const calls = s.manage.calls.length;
-  for (const call of [() => s.service.pause(ADMIN, theirs.id), () => s.service.revoke(ADMIN, theirs.id), () => s.service.resume(ADMIN, theirs.id), () => s.service.history(ADMIN, theirs.id)]) {
+  for (const call of [() => s.service.pause(ADMIN, theirs.id), () => s.service.revoke(ADMIN, theirs.id, { interruptRunning: false }), () => s.service.resume(ADMIN, theirs.id), () => s.service.history(ADMIN, theirs.id)]) {
     await assert.rejects(call(), refused(404, "not_found"));
   }
   assert.equal(s.manage.calls.length, calls, "Auth is not asked");
@@ -640,7 +626,7 @@ test("a pause records who paused it, as Auth answers; resuming or revoking clear
   assert.equal((await s.service.resume(MEMBER, id)).pausedBy, null);
   assert.equal((await s.repository.integration(id)).pausedBy, null);
   assert.equal((await s.service.pause(OWNER, id)).pausedBy, "station", "the custom Station's owner");
-  assert.equal((await s.service.revoke(OWNER, id)).pausedBy, null);
+  assert.equal((await s.service.revoke(OWNER, id, { interruptRunning: false })).pausedBy, null);
   assert.equal((await s.repository.integration(id)).pausedBy, null);
 });
 
@@ -666,7 +652,7 @@ test("an admin's pause locks: Resume is 409 admin_paused without asking Auth, an
   assert.equal((await s.repository.integration(id)).state, "paused", "nothing changed in the Portal");
   // The quota stays the owner's, and revoking is never locked.
   assert.equal((await s.service.settings(OWNER, id, { quotaPerSecond: 9 })).quotaPerSecond, 9);
-  assert.equal((await s.service.revoke(OWNER, id)).state, "revoking");
+  assert.equal((await s.service.revoke(OWNER, id, { interruptRunning: false })).state, "revoking");
 });
 
 test("pausing an integration Auth already holds in an admin's pause keeps it the admin's", async (t) => {
@@ -702,10 +688,12 @@ test("a custom Station's owner and its feed see an owner's account disabled and 
   await s.service.share(OWNER, s.station.id, MEMBER);
   const { id } = await s.create(MEMBER);
   let seen;
+  // As the reader does, in the read pass of the feed's epoch now (Auth's account entries need one, D29).
   const follow = async () => {
     const { changes, nextCursor } = await s.manage.integrationChanges({ after: seen });
     seen = nextCursor ?? undefined;
-    for (const change of changes) await s.service.applyAuthChange(change);
+    const pass = { epoch: (await s.repository.accountSync()).epoch };
+    for (const change of changes) await s.service.applyAuthChange(change, pass);
   };
   s.manage.setOwnerDisabled(MEMBER, true, { actor: ADMIN, reason: "Abuse" });
   await follow();
@@ -768,19 +756,19 @@ test("to its Station and the Station's owner, an integration whose owner is disa
   assert.equal((await s.repository.integration(disabled)).state, "ready", "the row keeps its own state");
 });
 
-// D29: a revocation states whether to interrupt the tasks running on the owner's hosts (the setting on: delegatedHostWork).
+// D29: a revocation states whether to interrupt the tasks running on the owner's hosts.
 const INTERRUPT_RUNNING = "Say whether to interrupt running tasks: send interruptRunning as true or false.";
 const iso = (ms) => new Date(ms).toISOString();
 
-test("with the setting on, a revoke sends interruptRunning to Auth only when it is true, and keeps the choice, and revokedAt, on the row, the event and the view", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("a revoke sends interruptRunning to Auth only when it is true, and keeps the choice, and revokedAt, on the row, the event and the view", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   for (const interruptRunning of [true, false]) {
     const { id } = await s.create();
     await s.repository.updateIntegration(id, { state: "ready" });
     s.clock.now += 1000;
     const view = await s.service.revoke(OWNER, id, { interruptRunning });
-    // An unticked revoke sends exactly the body it sent before the setting: a delegated Auth records it as false.
+    // An unticked revoke sends no choice: Auth records it as false.
     const sent = s.manage.sent.at(-1);
     assert.equal(sent.id, id);
     assert.deepEqual(sent.fields, { status: "revoked", ...(interruptRunning ? { interruptRunning: true } : {}), actor: OWNER }, "what Auth was sent");
@@ -803,8 +791,8 @@ test("with the setting on, a revoke sends interruptRunning to Auth only when it 
   assert.deepEqual((await s.service.integrations(OWNER)).integrations.find((entry) => entry.id === waiting).interruptRunning, true);
 });
 
-test("with the setting on, a revoke without a boolean interruptRunning is 400, before Auth and before any 404", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("a revoke without a boolean interruptRunning is 400, before Auth and before any 404", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const { id } = await s.create();
   const calls = s.manage.calls.length;
@@ -823,8 +811,8 @@ test("with the setting on, a revoke without a boolean interruptRunning is 400, b
   assert.equal(s.record(id).interruptRunning, undefined);
 });
 
-test("with the setting on, a repeated revoke with false changes nothing, and with true adds the interrupt once, asking Auth nothing", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("a repeated revoke with false changes nothing, and with true adds the interrupt once, asking Auth nothing", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const { id } = await s.create();
   await s.repository.updateIntegration(id, { state: "ready" });
@@ -854,38 +842,8 @@ test("with the setting on, a repeated revoke with false changes nothing, and wit
   assert.deepEqual([s.manage.calls.length, (await s.events()).length, s.notified.length], [calls, events + 1, notified + 1]);
 });
 
-// The rollout order is Auth's setting first (docs/platform.md); if it is broken, Auth is the one that refuses a ticked
-// revoke as an unknown field, and an unticked one, which sends nothing about it, still works.
-test("with the Portal's setting on and Auth's off, an unticked revoke succeeds and a ticked one is Auth's 400 with nothing written on the Portal", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, authDelegated: false });
-  if (!s) return;
-  const unticked = (await s.create()).id;
-  const ticked = (await s.create()).id;
-  const native = (await s.create()).id;
-  for (const id of [unticked, ticked, native]) await s.repository.updateIntegration(id, { state: "ready" });
-  s.notified.length = 0;
-  const view = await s.service.revoke(OWNER, unticked, { interruptRunning: false });
-  assert.deepEqual([view.state, view.interruptRunning], ["revoking", false], "the Portal still records its own choice");
-  assert.deepEqual(s.manage.sent.at(-1).fields, { status: "revoked", actor: OWNER }, "and Auth gets today's body");
-  assert.equal(s.record(unticked).status, "revoked");
-  assert.deepEqual([(await s.events("integration_revoked")).at(-1).details.interruptRunning, s.notified.length], [false, 1]);
-  assert.equal((await s.service.revokeNative(OWNER, native, { interruptRunning: false, clientId: "astation" })).state, "revoking", "and so does the native route");
-
-  // A ticked one: Auth refuses the unknown field before it changes anything, and the Portal writes nothing.
-  const before = await s.repository.integration(ticked);
-  const events = (await s.events()).length;
-  s.notified.length = 0;
-  for (const revoke of [() => s.service.revoke(OWNER, ticked, { interruptRunning: true }), () => s.service.revokeNative(OWNER, ticked, { interruptRunning: true, clientId: "astation" })]) {
-    await assert.rejects(revoke(), refused(400, "invalid_request"));
-  }
-  assert.deepEqual(s.manage.sent.slice(-2).map((call) => call.fields.interruptRunning), [true, true], "it was sent, and refused");
-  assert.equal(s.record(ticked).status, "active", "Auth changed nothing");
-  assert.deepEqual(await s.repository.integration(ticked), before, "the row is as it was");
-  assert.deepEqual([(await s.events()).length, s.notified.length], [events, 0], "no event, no push");
-});
-
-test("with the setting on, the Station owner's revoke of a member's integration carries the choice", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("the Station owner's revoke of a member's integration carries the choice", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   await s.service.share(OWNER, s.station.id, MEMBER);
   const { id } = await s.create(MEMBER);
@@ -898,8 +856,8 @@ test("with the setting on, the Station owner's revoke of a member's integration 
   assert.deepEqual((await s.repository.integration(id)).interruptRunning, true);
 });
 
-test("with the setting on, indirect revocations never interrupt: member removal, Station removal and Auth's absence", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("indirect revocations never interrupt: member removal, Station removal and Auth's absence", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   await s.service.share(OWNER, s.station.id, MEMBER);
   const ready = (await s.create(MEMBER)).id;
@@ -930,7 +888,7 @@ test("with the setting on, indirect revocations never interrupt: member removal,
 });
 
 test("revokeNative: the owner's own integrations only, recorded with the app as the client", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   await s.service.share(OWNER, s.station.id, MEMBER);
   const { id } = await s.create(MEMBER);
@@ -966,7 +924,7 @@ async function memberApproved(s) {
 const NATIVE = { interruptRunning: true, clientId: "astation" };
 
 test("issue 38: Astation's revoke and interrupt converges after another actor's revoke without it, and a retry changes nothing", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const id = await memberApproved(s);
   assert.equal((await s.service.revoke(OWNER, id, { interruptRunning: false })).interruptRunning, false, "the Station's owner revoked it first");
@@ -999,7 +957,7 @@ test("issue 38: Astation's revoke and interrupt converges after another actor's 
 
 test("issue 38: the race window: another actor's revoke commits while this one's call is at Auth, and the choice is still recorded once", async (t) => {
   for (const route of ["native", "browser"]) {
-    const s = await setup(t, { delegatedHostWork: true });
+    const s = await setup(t);
     if (!s) return;
     const id = await memberApproved(s);
     // While the owner's call is at Auth, the Station's owner's revoke, without the interrupt, runs and commits first.
@@ -1027,7 +985,7 @@ test("issue 38: the race window: another actor's revoke commits while this one's
 });
 
 test("issue 38: a later false never undoes a recorded true, by either route", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const id = await memberApproved(s);
   await s.service.revoke(OWNER, id, { interruptRunning: false });
@@ -1052,7 +1010,7 @@ test("issue 38: a later false never undoes a recorded true, by either route", as
 });
 
 test("issue 38: the 24 hours count from the first revocation: exactly 24 hours is allowed, 24 hours and 1 ms is 409 too_late, and an interrupted one answers 200 after", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const onTime = await memberApproved(s);
   const late = (await s.create(MEMBER)).id;
@@ -1092,7 +1050,7 @@ test("issue 38: the 24 hours count from the first revocation: exactly 24 hours i
 });
 
 test("issue 38: a removed Station's stopped integration answers 409 station_removed to a true that would change something, and 200 to one that would not", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const plain = await memberApproved(s);
   const done = (await s.create(MEMBER)).id;
@@ -1114,7 +1072,7 @@ test("issue 38: a removed Station's stopped integration answers 409 station_remo
 });
 
 test("issue 38: concurrent revokes that ask to interrupt an already stopped integration add it once: one event, one push, all answer true", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const { id } = await s.create();
   await s.repository.updateIntegration(id, { state: "ready" });
@@ -1137,7 +1095,7 @@ test("issue 38: concurrent revokes that ask to interrupt an already stopped inte
 });
 
 test("issue 38: the browser's revoke converges the same way, as the owner's and as the Station owner's, with no clientId", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const byOwner = await memberApproved(s);
   const byStationOwner = (await s.create(MEMBER)).id;
@@ -1158,38 +1116,6 @@ test("issue 38: the browser's revoke converges the same way, as the owner's and 
   await assert.rejects(s.service.revoke(STRANGER, "i-unknown", { interruptRunning: true }), refused(404, "not_found"));
 });
 
-test("with the setting off, revoke takes no options and changes nothing visible; revokeNative finds nothing", async (t) => {
-  const s = await setup(t);
-  if (!s) return;
-  const { id } = await s.create();
-  await s.repository.updateIntegration(id, { state: "ready" });
-  s.clock.now += 1000;
-  const view = await s.service.revoke(OWNER, id);
-  assert.equal(view.state, "revoking");
-  assert.equal(Object.hasOwn(view, "revokedAt") || Object.hasOwn(view, "interruptRunning"), false, "the view is today's");
-  assert.equal(s.record(id).interruptRunning, undefined, "Auth gets only the status");
-  assert.equal("interruptRunning" in s.manage.feed.at(-1), false);
-  assert.deepEqual((await s.events("integration_revoked")).at(-1).details, { seenAt: iso(s.clock.now) }, "the details are exactly seenAt");
-  const row = await s.repository.integration(id);
-  assert.deepEqual([row.revokedAt, row.interruptRunning], [iso(s.clock.now), false], "revokedAt is kept even so");
-  // A choice that is given is ignored.
-  const other = await s.create();
-  await s.repository.updateIntegration(other.id, { state: "ready" });
-  await s.service.revoke(OWNER, other.id, { interruptRunning: true });
-  assert.equal(s.record(other.id).interruptRunning, undefined);
-  assert.deepEqual([(await s.repository.integration(other.id)).interruptRunning, (await s.events("integration_revoked")).at(-1).details], [false, { seenAt: iso(s.clock.now) }]);
-  // Indirect revocations write no choice.
-  await s.service.share(OWNER, s.station.id, MEMBER);
-  const theirs = await s.create(MEMBER);
-  await s.service.unshare(OWNER, s.station.id, MEMBER);
-  assert.deepEqual([(await s.events("integration_revoked")).at(-1).details, (await s.repository.integration(theirs.id)).revokedAt], [{}, iso(s.clock.now)]);
-  await assert.rejects(s.service.revokeNative(OWNER, id, { interruptRunning: true, clientId: "astation" }), refused(404, "not_found"));
-  // A choice given again on a stopped integration is ignored too: nothing is written.
-  const events = (await s.events()).length;
-  assert.equal((await s.service.revoke(OWNER, other.id, { interruptRunning: true })).state, "revoking");
-  assert.deepEqual([(await s.repository.integration(other.id)).interruptRunning, (await s.events()).length, (await s.events("integration_interrupt_requested")).length], [false, events, 0]);
-});
-
 test("revokedAt is set whenever a revocation moves a live integration to revoking or revoked, from Auth's feed or its listing too, and never again", async (t) => {
   const s = await setup(t);
   if (!s) return;
@@ -1197,7 +1123,7 @@ test("revokedAt is set whenever a revocation moves a live integration to revokin
   const viaFeed = await s.create();
   const viaListing = await s.create();
   for (const { id } of [stopped, viaFeed, viaListing]) await s.repository.updateIntegration(id, { state: "ready" });
-  await s.service.revoke(OWNER, stopped.id);
+  await s.service.revoke(OWNER, stopped.id, { interruptRunning: false });
   const first = (await s.repository.integration(stopped.id)).revokedAt;
   assert.equal(first, iso(s.clock.now));
   // Auth's own revocation, read later: the time is Auth's.
@@ -1237,7 +1163,7 @@ async function revokedWithout(s, owner = OWNER) {
 }
 
 test("interrupt on a revoked integration within 24 hours records it, tells the Station and asks Auth nothing; a repeat changes nothing", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const id = await revokedWithout(s);
   const revokedAt = (await s.repository.integration(id)).revokedAt;
@@ -1267,7 +1193,7 @@ test("interrupt on a revoked integration within 24 hours records it, tells the S
 });
 
 test("interrupt is allowed up to exactly 24 hours after the revocation, and also on a revoked one", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const revoking = await revokedWithout(s);
   const { id: revoked } = await s.create();
@@ -1282,7 +1208,7 @@ test("interrupt is allowed up to exactly 24 hours after the revocation, and also
 });
 
 test("the Station's owner may interrupt a member's revoked integration, recorded as the Station owner's", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   await s.service.share(OWNER, s.station.id, MEMBER);
   const id = await revokedWithout(s, MEMBER);
@@ -1297,7 +1223,7 @@ test("the Station's owner may interrupt a member's revoked integration, recorded
 });
 
 test("interrupt refusals: a stranger and an unknown ID 404; a live integration 409 invalid_state; too late or undated 409 too_late; nothing changes", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const stopped = await revokedWithout(s);
   const { id: live } = await s.create();
@@ -1329,7 +1255,7 @@ test("interrupt refusals: a stranger and an unknown ID 404; a live integration 4
 });
 
 test("a revocation that already interrupts makes a later interrupt a no-op, even after 24 hours or when undated", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const { id } = await s.create();
   await s.repository.updateIntegration(id, { state: "ready" });
@@ -1346,7 +1272,7 @@ test("a revocation that already interrupts makes a later interrupt a no-op, even
 });
 
 test("the history shows the interrupt, as you to the one who asked and by name to the other", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   await s.service.share(OWNER, s.station.id, MEMBER);
   const id = await revokedWithout(s, MEMBER);
@@ -1363,7 +1289,7 @@ test("the history shows the interrupt, as you to the one who asked and by name t
 const INTERRUPT_REMOVED = "This integration's Station has been removed, so its running tasks can't be interrupted here.";
 
 test("a removed Station's integrations can't be interrupted (409 station_removed, nothing written), and their views say stationRemoved", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   await s.service.share(OWNER, s.station.id, MEMBER);
   const mine = await revokedWithout(s);
@@ -1411,30 +1337,8 @@ test("a removed Station's integrations can't be interrupted (409 station_removed
   assert.equal((await s.service.revoke(OWNER, mine, { interruptRunning: false })).stationRemoved, true);
 });
 
-test("with the setting off, a removed Station's integrations carry no stationRemoved and interrupt finds nothing", async (t) => {
-  const s = await setup(t);
-  if (!s) return;
-  const { id } = await s.create();
-  await s.repository.updateIntegration(id, { state: "ready" });
-  await s.service.removeStation(OWNER, s.station.id);
-  const view = (await s.service.integrations(OWNER)).integrations.find((entry) => entry.id === id);
-  assert.deepEqual([view.state, Object.hasOwn(view, "stationRemoved")], ["revoking", false]);
-  await assert.rejects(s.service.interrupt(OWNER, id), refused(404, "not_found"));
-});
-
-test("with the setting off, interrupt finds nothing", async (t) => {
-  const s = await setup(t);
-  if (!s) return;
-  const { id } = await s.create();
-  await s.repository.updateIntegration(id, { state: "ready" });
-  await s.service.revoke(OWNER, id);
-  const events = (await s.events()).length;
-  await assert.rejects(s.service.interrupt(OWNER, id), refused(404, "not_found"));
-  assert.deepEqual([(await s.repository.integration(id)).interruptRunning, (await s.events()).length], [false, events]);
-});
-
 // D29: the native Station directory (GET /api/v1/stations, issue 40): what the account can use now and what it lost in the
-// last 30 days, in pages, with the setting on.
+// last 30 days, in pages.
 const DIRECTORY_KEYS = ["access", "builtIn", "createdAt", "id", "integrationsEnabled", "membership", "membershipEndedAt", "name", "origin", "removedAt", "role", "status"];
 const START = Date.parse("2026-01-01T00:00:00.000Z");
 const CURSOR_MESSAGE = "Send the cursor this list gave you.";
@@ -1463,7 +1367,7 @@ async function pages(s, accountId, limit) {
 }
 
 test("directory lists the built-in Station first, then owned and member Stations, with exactly the contract's fields", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const built = s.manage.seedBuiltIn({ integrations: true });
   const shared = await s.register(STRANGER, "https://two.example");
@@ -1489,7 +1393,7 @@ test("directory lists the built-in Station first, then owned and member Stations
 });
 
 test("directory reconciles with Auth first: a Station only Auth knows is listed, and one Auth dropped is lost", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const known = await s.manage.registerStation({ origin: "https://auth-only.example", owner: OWNER, reportKey: {}, actor: OWNER });
   assert.equal(await s.repository.station(known.id), null, "the Portal has not heard of it");
@@ -1504,7 +1408,7 @@ test("directory reconciles with Auth first: a Station only Auth knows is listed,
 });
 
 test("directory's integrationsEnabled is false unless the Station is active and, for a member, the membership is current", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const on = s.manage.seedBuiltIn({ integrations: true });
   const off = s.manage.seedBuiltIn({ id: "stbuiltin2", origin: "https://station2.agora.test", name: "Second", integrations: false, reportClientId: "s-" + "0".repeat(24) + "bt" });
@@ -1527,7 +1431,7 @@ test("directory's integrationsEnabled is false unless the Station is active and,
 });
 
 test("directory lists a lost Station for 30 days with the loss stated, and not after", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const ended = await s.register(STRANGER, "https://ended.example");
   const stays = await s.register(STRANGER, "https://stays.example");
@@ -1550,7 +1454,7 @@ test("directory lists a lost Station for 30 days with the loss stated, and not a
 });
 
 test("directory pages by keyset: complete only on the last page, and the cursor is base64url of [builtIn, createdAt, id]", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const built = s.manage.seedBuiltIn({ integrations: true });
   const second = await s.register(STRANGER, "https://two.example");
@@ -1587,7 +1491,7 @@ test("directory pages by keyset: complete only on the last page, and the cursor 
 });
 
 test("directory refuses a limit that is not a whole number from 1 to 100 as 400 limit, before Auth", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const calls = s.manage.calls.length;
   for (const limit of [0, 101, -1, 1.5, NaN, Infinity, true, [], {}, 2 ** 53, "0", "101", "-1", "1.5", "abc", "", " 5", "5 ", "+5", "1e1", "0x10", "٣", "5\n", "1000000000000000000000"]) {
@@ -1600,7 +1504,7 @@ test("directory refuses a limit that is not a whole number from 1 to 100 as 400 
 });
 
 test("directory refuses a cursor that is not exactly one it gave as 400 cursor, before Auth", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const at = "2026-01-02T03:04:05.678Z";
   const good = cursorOf([false, at, "st1"]);
@@ -1637,7 +1541,7 @@ test("directory refuses a cursor that is not exactly one it gave as 400 cursor, 
 });
 
 test("directory is stale, and never complete, when Auth is unreachable: it answers from the Portal's last copy", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const built = s.manage.seedBuiltIn({ integrations: true });
   const second = await s.register(OWNER, "https://two.example");
@@ -1661,18 +1565,8 @@ test("directory is stale, and never complete, when Auth is unreachable: it answe
   await assert.rejects(s.service.directory(OWNER), refused(400, "invalid_request"));
 });
 
-test("with the setting off, directory finds nothing and does not ask Auth", async (t) => {
-  const s = await setup(t);
-  if (!s) return;
-  const calls = s.manage.calls.length;
-  await assert.rejects(s.service.directory(OWNER), refused(404, "not_found"));
-  await assert.rejects(s.service.directory(OWNER, { limit: "0", cursor: "!" }), refused(404, "not_found"));
-  assert.equal(s.manage.calls.length, calls);
-  assert.equal((await s.service.stations(OWNER)).stations.length, 1, "the browser's list is as it was");
-});
-
 test("directory pages through Stations created in the same millisecond, whatever the microseconds, without a repeat or a skip", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+  const s = await setup(t);
   if (!s) return;
   const second = await s.register(OWNER, "https://two.example");
   const third = await s.register(OWNER, "https://three.example");
