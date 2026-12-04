@@ -231,15 +231,12 @@ test("the page always offers the revoke choice, Interrupt running tasks and the 
   // The indirect revocations say running tasks continue.
   const helper = script.match(/^const indirect = .*;$/m)?.[0] || "";
   assert.equal(helper, "const indirect = (text) => text + \" \" + INDIRECT_NOTE;");
-  const indirect = (account) => new Function("me", "INDIRECT_NOTE", helper + "\nreturn indirect;")(account, "NOTE");
-  assert.equal(indirect({ account: {} })("Text."), "Text. NOTE");
-  // Remove Station has its own helper: its text is the two-phase removal's.
-  const removalText = script.match(/^const removalText = .*;$/m)?.[0] || "";
-  assert.equal(removalText, "const removalText = () => REMOVAL_NOTE;");
-  const removal = (account) => new Function("me", "REMOVAL_NOTE", removalText + "\nreturn removalText;")(account, "TWO PHASES");
-  assert.equal(removal({ account: {} })("Text."), "TWO PHASES");
+  const indirect = new Function("INDIRECT_NOTE", helper + "\nreturn indirect;")("NOTE");
+  assert.equal(indirect("Text."), "Text. NOTE");
+  // Remove Station shows the two-phase removal's text alone.
+  assert.doesNotMatch(script, /removalText/);
   assert.match(script, /\["Remove this member\?", indirect\(member\.account \+ " loses this Station, and their integrations on it are revoked\."\), "Remove member"\]/);
-  assert.match(script, /\["Remove " \+ station\.origin \+ "\?", removalText\("Every integration on this Station is revoked and its members lose access\. This can't be undone\."\), "Remove Station"\]/);
+  assert.match(script, /\["Remove " \+ station\.origin \+ "\?", REMOVAL_NOTE, "Remove Station"\]/);
   assert.match(script, /\["Leave " \+ station\.origin \+ "\?", indirect\("You lose this Station, and your integrations on it are revoked\."\), "Leave Station"\]/);
   // The host-senders line shows only for a signed-in account.
   assert.match(script, /document\.querySelector\("#host-senders-note"\)\.hidden = !shown;/);

@@ -1,7 +1,7 @@
 # Unified Integrations: the Agora.Build design
 
-> Status as of 2026-11-04. Production is not set up yet; everything tagged Built runs on dev from `main`. > Tags: Built,
-Built (not deployed), Built (off), Built (always on), Partly built, Not built.
+> Status as of 2026-11-04. Production is not set up yet; everything tagged Built runs on dev from `main`.
+> Tags: Built, Built (not deployed), Built (off), Built (always on), Partly built, Not built.
 
 This is the single source of truth for Unified Integrations on the Agora.Build side, shared by Auth, the Portal, the
 admin site, Astation and Atem. It says how integrations, Stations, the built-in Station and the admin site work, which
@@ -1111,7 +1111,7 @@ the Station (and its operator) can use it, and that prompts with retrieved conte
 Status: [Partly built] — Phase A built in Auth, the Portal and the admin site, Phase B (the Station's revocation reports
 and the per-host counts) and the availability slice (the Station directory, the checkpoint, account availability and the
 binding reports) built in the Portal, and the two-phase Station removal built in the Portal over Auth's begin and
-complete routes: built, always on since 2026-12-04 . Releasing a binding is built as D27's slice 1 (§3.3.5), and the
+complete routes: built, always on since 2026-12-04. Releasing a binding is built as D27's slice 1 (§3.3.5), and the
 rest of Phase C is not started. Agreed by Atem, Astation and Auth/Portal on 2026-11-08; Atem's build has started, and
 the joint check with Astation (VII.A) passed on 2026-12-04.
 

@@ -1146,8 +1146,9 @@ too. It asks nothing of Auth and pushes nothing, since the Station is gone. The 
 
 **Rollout.** Never leave a replica from before migration 008 running next to this image: it doesn't know `removing`. If
 Auth answers 404 to the begin or to the completion (it has no such Station), the Portal removes the Station in one step
-with the one-step `DELETE` named as its owner, and flags what a host may hold; if that account is disabled Auth refuses
-it (400), and the Station stays removing, logged and tried again at each check. Auth's `deploy/DEPLOY.md` has its own
+with Auth's `DELETE`, in the owner's name, and flags what a host may hold. If the owner's account is disabled, Auth
+refuses that `DELETE` (400): after a begin 404 the Station stays active and the owner's request fails, and a removal being
+completed stays `removing` and is tried again at each check. Auth's `deploy/DEPLOY.md` has its own
 rollback. Rolling back past migration 008 is in "Rolling Back, And After Restoring Auth".
 
 ### Routes
@@ -1531,24 +1532,23 @@ the Portal has one, `"code"` (and for a failed proof, `"reason"`).
   (Auth's exchange already refuses them at once). If Auth stops listing a whole built-in Station, its stored admins keep
   counting until the Station is marked removed, while Auth's own exchange refuses a non-admin at once. The actor of every
   change is `sub`, never a field of the body.
-- **Nothing else counts.** A cookie is never read here. An admin token (one whose scope has `portal.admin`, or, with the
-  setting, any token of the admin client) is refused on every other `/api/` route with 403 "An Agora.Build admin token works
-  only on the admin API, /api/admin/v1.", and never makes a Portal account.
+- **Nothing else counts.** A cookie is never read here. An admin token (one whose scope has `portal.admin`, or, when
+  `PORTAL_ADMIN_CLIENT_ID` is set, any token of the admin client) is refused on every other `/api/` route with 403 "An
+  Agora.Build admin token works only on the admin API, /api/admin/v1.", and never makes a Portal account.
 - **Limits.** 120 reads (`GET`) and 30 changes a minute for each admin, in each Portal process, counted once a request has
   passed every token check.
 - **Errors** are `{ "error", "code" }`, checked in this order (the `auth_time` checks of `token` come after
   `insufficient_scope`):
 
-  | Code | Status | Refused when | | --- | --- | --- | | `token` | 401 | no bearer token, or one that fails the usual
-  checks, names no account as `sub`, or has no `auth_time` that is a whole number of seconds (0 or more) or one more
-  than 30 s ahead of the Portal's clock (`WWW-Authenticate: Bearer error="invalid_token"`) | | `insufficient_scope` |
-  403 | `client_id` isn't `PORTAL_ADMIN_CLIENT_ID`, `scope` lacks `portal.admin`, or `acr` isn't `urn:agora:mfa` | |
-  `not_admin` | 403 | `sub` isn't an admin | | `mfa_required` | 401 | `auth_time` is more than 900 s old for a `GET`, or
-  300 s for a change (`WWW-Authenticate: Bearer error="insufficient_user_authentication", …, max_age=900` or `300`, RFC
-  9470): sign in again with a passkey | | `rate_limited` | 429 | over the admin's limit (`Retry-After: 60`) | |
-  `unavailable` | 503 | Auth's keys can't be reached, or the Portal database fails at any point on an admin route, even
-  after the Portal has started: never a 500, and the log names only the error's plain code, or `error` | | `not_found` |
-  404 | no such admin route |
+  | Code | Status | Refused when |
+  | --- | --- | --- |
+  | `token` | 401 | no bearer token, or one that fails the usual checks, names no account as `sub`, or has no `auth_time` that is a whole number of seconds (0 or more) or one more than 30 s ahead of the Portal's clock (`WWW-Authenticate: Bearer error="invalid_token"`) |
+  | `insufficient_scope` | 403 | `client_id` isn't `PORTAL_ADMIN_CLIENT_ID`, `scope` lacks `portal.admin`, or `acr` isn't `urn:agora:mfa` |
+  | `not_admin` | 403 | `sub` isn't an admin |
+  | `mfa_required` | 401 | `auth_time` is more than 900 s old for a `GET`, or 300 s for a change (`WWW-Authenticate: Bearer error="insufficient_user_authentication", …, max_age=900` or `300`, RFC 9470): sign in again with a passkey |
+  | `rate_limited` | 429 | over the admin's limit (`Retry-After: 60`) |
+  | `unavailable` | 503 | Auth's keys can't be reached, or the Portal database fails at any point on an admin route, even after the Portal has started: never a 500, and the log names only the error's plain code, or `error` |
+  | `not_found` | 404 | no such admin route |
 
 Three routes release a built-in Station's R9 binding (D29's release, Atem's design III.5), for a person whose
 Agora.Build account is lost, so that a new owner can bind it. A release changes the built-in Station's service only,
@@ -1804,8 +1804,7 @@ Repeating the current state changes nothing and succeeds. Any other report is
 
 The Station also reports how a revocation went, host by host ([D29](integrations.md#311-delegated-host-work-d29), Phase
 B), so that the Portal can show how many hosts applied it. The two forms, their validation and the error codes are under
-"Routes"; this is when to send them and what to do with each answer, as agreed with Atem ([Atem PR
-#148](https://github.com/Agora-Build/Atem/pull/148), the acknowledgment ledger, now in
+"Routes"; this is when to send them and what to do with each answer, as agreed with Atem ([Atem PR #148](https://github.com/Agora-Build/Atem/pull/148), the acknowledgment ledger, now in
 [`designs/protocol/atem-client-bindings.md` §9](https://github.com/Agora-Build/Atem/blob/main/designs/protocol/atem-client-bindings.md#9-for-station-builders)
 on Atem's `main`). The built-in Station also sends two binding reports, which are described after the change feed ("The
 built-in Station's binding reports").

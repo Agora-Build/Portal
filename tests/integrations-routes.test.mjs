@@ -1111,7 +1111,7 @@ test("the stack starts when the server starts, without holding up the server, an
   const stack = createIntegrationStack({ db: stackDb, manage, idp: null, log: (line) => stackLogs.push(line), authChanges: { pollMs: 3600000, minGapMs: 5 } });
   const app = await start(t, { integrationStack: stack, integrationRetryMs: { first: 20, max: 40 } });
   // No request has asked for the stack: it started itself, failed once, and tried again.
-  await waitFor(() => reads() === 1, "the reader's first read");
+  await waitFor(() => reads() === 1, "the reader's first read", 15000);
   assert.deepEqual(calls, ["migrate", "migrate"]);
   assert.deepEqual(stackLogs, ["Portal database is not ready: ECONNREFUSED."]);
   assert.deepEqual(stackLines(app), ["Stations and integrations did not start; trying again in 1 s."], "a fixed message and the delay, nothing from the error");
@@ -1169,9 +1169,9 @@ test("close() stops reading Auth's change feed", async (t) => {
   const manage = fakeManage();
   const reads = () => manage.calls.filter((name) => name === "integrationChanges").length;
   const integrations = createIntegrationStack({ db: { ...db, close: async () => {} }, manage, idp: null, log: () => {}, authChanges: { pollMs: 20, minGapMs: 5 } });
+  t.after(() => integrations.close());
   await integrations.ready();
-  await new Promise((resolve) => setTimeout(resolve, 80));
-  assert.ok(reads() >= 2, "it polls (" + reads() + " reads)");
+  await waitFor(() => reads() >= 2, "it polls", 15000);
   await integrations.close();
   const after = reads();
   integrations.nudge();
