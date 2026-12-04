@@ -22,25 +22,23 @@ const publicJwk = () => generateKeyPairSync("ec", { namedCurve: "P-256" }).publi
 // The account-level changes of a built-in Station's feed (D29).
 const ACCOUNT_LEVEL = ["account_disabled", "account_enabled", "accounts_baseline", "accounts_incomplete"];
 
-// `delegatedHostWork` turns the setting on in the service (D29), and Auth's side with it unless `authDelegated` says
-// otherwise (the fake then writes the account entries a delegated Auth does). `wrap` wraps the repository the service
-// uses; the one the tests read is the plain one. `seeded: false` leaves Auth without a built-in Station (`built` is null).
-// A Portal with the setting on starts out rebuilding its view of the accounts, and goes live once a read of Auth's whole
-// feed has caught up. Unless `fresh`, setup does that over the feed as it is (empty), for the tests that apply entries
-// one at a time; a `fresh` Portal is left as a first start leaves it.
-async function setup(t, { delegatedHostWork = false, authDelegated = delegatedHostWork, wrap = (repository) => repository, seeded = true, fresh = false } = {}) {
+// `wrap` wraps the repository the service uses; the one the tests read is the plain one. `seeded: false` leaves Auth
+// without a built-in Station (`built` is null). A Portal starts out rebuilding its view of the accounts (D29), and goes
+// live once a read of Auth's whole feed has caught up. Unless `fresh`, setup does that over the feed as it is (empty),
+// for the tests that apply entries one at a time; a `fresh` Portal is left as a first start leaves it.
+async function setup(t, { wrap = (repository) => repository, seeded = true, fresh = false } = {}) {
   const db = await testDatabase(t);
   if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return null; }
   const repository = createRepository(db);
   const clock = { now: Date.now() };
-  const manage = fakeManage({ now: () => clock.now, delegated: authDelegated });
+  const manage = fakeManage({ now: () => clock.now });
   const built = seeded ? manage.seedBuiltIn({ integrations: true, admins: [ADMIN] }) : null;
   const notified = [];
   const logs = [];
   let asked = 0;
   const service = createIntegrationService({
     repository: wrap(repository), db, manage, stationFetch: { async get() { return { status: 404, body: "" }; } }, exchange: async () => ({}),
-    now: () => clock.now, log: (line) => logs.push(line), notify: (stationId) => notified.push(stationId), authChanged: () => { asked += 1; }, delegatedHostWork
+    now: () => clock.now, log: (line) => logs.push(line), notify: (stationId) => notified.push(stationId), authChanged: () => { asked += 1; }
   });
   if (seeded) await service.syncBuiltIn();
   const create = async (accountId = OWNER) => (await service.createIntegration(accountId, { stationId: built.id, name: "Hosted", scopes: [], publicJwk: publicJwk() })).id;
@@ -50,10 +48,9 @@ async function setup(t, { delegatedHostWork = false, authDelegated = delegatedHo
     await repository.updateIntegration(id, { state: "ready" });
     return id;
   };
-  // The read pass a reader hands the service with each change and at its end (D29): the epoch of Auth's feed now. A
-  // Portal with the setting off needs none.
+  // The read pass a reader hands the service with each change and at its end (D29): the epoch of Auth's feed now.
   const epochNow = async () => Number((await db.pool.query("SELECT accounts_epoch FROM auth_change_feed")).rows[0].accounts_epoch);
-  const pass = async () => (delegatedHostWork ? { epoch: await epochNow() } : undefined);
+  const pass = async () => ({ epoch: await epochNow() });
   // One entry, or the end of a read, in the current pass.
   const apply = async (entry, on = service) => on.applyAuthChange(entry, await pass());
   const caughtUp = async (on = service) => on.accountsCaughtUp(await pass());
@@ -107,18 +104,20 @@ async function setup(t, { delegatedHostWork = false, authDelegated = delegatedHo
     const { rows } = await db.pool.query("SELECT auth_cursor, auth_at, complete FROM account_baseline");
     return rows[0] ? { cursor: rows[0].auth_cursor, at: rows[0].auth_at.toISOString(), complete: rows[0].complete } : null;
   };
-  // A service over the same database, Auth and clock with the setting off (a Portal run without it, or an older one).
-  const offService = (offLogs = []) => createIntegrationService({
-    repository, db, manage, stationFetch: { async get() { return { status: 404, body: "" }; } }, exchange: async () => ({}),
-    now: () => clock.now, log: (line) => offLogs.push(line), notify: (stationId) => notified.push(stationId), authChanged: () => {}
-  });
-  // Another Portal replica over the same database, Auth and clock, with the setting as given (this one's by default): its
-  // service, the Stations it pushed and its log.
-  const replica = ({ on = delegatedHostWork } = {}) => {
+  // What a Portal that ran with delegated host work off (before D29 was always on) left in the database when it skipped an
+  // account-level entry, which this one may still find: it waits, the view's complete mark is cleared (owing the Stations
+  // the news, if it was complete), and its cursor is saved past the entry, `cursor`.
+  const olderSkip = async (cursor) => {
+    await repository.setAccountsMode("waiting");
+    if (await repository.markBaselineIncomplete()) await repository.setAccountsIncompleteOwed(true);
+    assert.equal(await repository.moveAuthChangeCursor(cursor, await epochNow()), true);
+  };
+  // Another Portal replica over the same database, Auth and clock: its service, the Stations it pushed and its log.
+  const replica = () => {
     const own = { notified: [], logs: [] };
     own.service = createIntegrationService({
       repository, db, manage, stationFetch: { async get() { return { status: 404, body: "" }; } }, exchange: async () => ({}),
-      now: () => clock.now, log: (line) => own.logs.push(line), notify: (stationId) => own.notified.push(stationId), authChanged: () => {}, delegatedHostWork: on
+      now: () => clock.now, log: (line) => own.logs.push(line), notify: (stationId) => own.notified.push(stationId), authChanged: () => {}
     });
     return own;
   };
@@ -162,13 +161,13 @@ async function setup(t, { delegatedHostWork = false, authDelegated = delegatedHo
     await feed.idle();
     await feed.stop();
   };
-  if (delegatedHostWork && !fresh) {
+  if (!fresh) {
     await service.accountsStartingOver();
     await caughtUp();
   }
   return {
     db, repository, manage, clock, service, built, create, ready, follow, pass, apply, caughtUp, events, accountEvents, levelEvents, told, cursorOf,
-    written, rebuilt, sync, view, savedCursor, baselineRow, offService, replica, gate, reader, readAll, stationFeed, notified, logs, authAsked: () => asked
+    written, rebuilt, sync, view, savedCursor, baselineRow, olderSkip, replica, gate, reader, readAll, stationFeed, notified, logs, authAsked: () => asked
   };
 }
 
@@ -297,7 +296,7 @@ test("disabling an owner's account pauses its integrations for the Station until
   await s.service.pause(OWNER, paused);
   const others = await s.ready(OTHER);
   s.manage.setOwnerDisabled(OWNER, true, { actor: ADMIN, reason: "Abusive integrations" });
-  assert.equal((await s.follow()).filter((result) => result === "applied").length, 2, "one entry per integration the account owns");
+  assert.deepEqual(await s.follow(), ["skipped", "applied", "applied", "applied"], "the owner's own pause, then the account's own entry (D29) and one per integration the account owns");
   for (const id of [live, paused]) assert.ok((await s.repository.integration(id)).ownerDisabledAt);
   assert.equal((await s.repository.integration(others)).ownerDisabledAt, null);
   const feed = await s.stationFeed();
@@ -388,7 +387,7 @@ test("an admin's pause read after the owner revoked the integration is recorded,
   if (!s) return;
   const id = await s.ready();
   s.manage.adminChange(id, { status: "paused", actor: ADMIN, reason: "Spam" });
-  await s.service.revoke(OWNER, id);
+  await s.service.revoke(OWNER, id, { interruptRunning: false });
   assert.deepEqual(await s.follow(), ["applied", "skipped"]);
   const row = await s.repository.integration(id);
   assert.deepEqual([row.state, row.pausedBy], ["revoking", null]);
@@ -549,9 +548,9 @@ test("the Station's report answer does not say who paused an integration", async
   assert.equal(Object.hasOwn(answer, "role"), false);
 });
 
-// D29 (the setting on: delegatedHostWork): Auth's revoked entry says whether the revocation interrupts running tasks.
-test("with the setting on, an admin's revocation with interruptRunning revokes the row with the choice and Auth's time, and the Station's feed says so", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+// D29: Auth's revoked entry says whether the revocation interrupts running tasks.
+test("an admin's revocation with interruptRunning revokes the row with the choice and Auth's time, and the Station's feed says so", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const id = await s.ready();
   const plain = await s.ready();
@@ -560,8 +559,8 @@ test("with the setting on, an admin's revocation with interruptRunning revokes t
   s.manage.adminChange(id, { status: "revoked", actor: ADMIN, reason: "Confirmed abuse", interruptRunning: true });
   s.manage.adminChange(plain, { status: "revoked", actor: ADMIN, reason: "Confirmed abuse" });
   s.manage.adminChange(declined, { status: "revoked", actor: ADMIN, reason: "Confirmed abuse", interruptRunning: false });
-  // A delegated Auth records false when the choice is left out; an entry that doesn't say at all is one written while
-  // Auth's setting was off, so take its key out.
+  // Auth records false when the choice is left out; an entry that doesn't say at all is an older Auth's (written while
+  // its delegated host work was off), so take its key out.
   assert.equal(s.manage.feed[1].interruptRunning, false);
   delete s.manage.feed[1].interruptRunning;
   const [entry] = s.manage.feed;
@@ -583,8 +582,8 @@ test("with the setting on, an admin's revocation with interruptRunning revokes t
   assert.equal(feed.integrations.find((entry) => entry.id === id).interruptRunning, true);
 });
 
-test("with the setting on, an admin's revocation entry for a row the owner already revoked still sets the choice, and only ever to true", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("an admin's revocation entry for a row the owner already revoked still sets the choice, and only ever to true", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const id = await s.ready();
   await s.service.revoke(OWNER, id, { interruptRunning: false });
@@ -599,8 +598,8 @@ test("with the setting on, an admin's revocation entry for a row the owner alrea
   assert.equal((await s.repository.integration(id)).interruptRunning, true, "never back to false");
 });
 
-test("with the setting on, an admin's interrupt after the owner's own revocation sets the row's flag, is written once as Agora.Build's, and reaches the Station", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("an admin's interrupt after the owner's own revocation sets the row's flag, is written once as Agora.Build's, and reaches the Station", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const id = await s.ready();
   const untouched = await s.ready();
@@ -635,8 +634,8 @@ test("with the setting on, an admin's interrupt after the owner's own revocation
   assert.deepEqual(s.notified, []);
 });
 
-test("with the setting on, an account's disabling is one event per built-in Station and none on a custom Station, ahead of its integrations' owner_disabled events", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("an account's disabling is one event per built-in Station and none on a custom Station, ahead of its integrations' owner_disabled events", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const second = s.manage.seedBuiltIn({ id: "stbuiltin2", origin: "https://station2.agora.test", name: "Second", integrations: true, admins: [ADMIN], reportClientId: "s-" + "0".repeat(24) + "b2" });
   assert.equal(await s.service.syncBuiltIn(), true);
@@ -697,8 +696,8 @@ test("with the setting on, an account's disabling is one event per built-in Stat
   assert.deepEqual((await s.service.changes(second.reportClientId, 0)).disabledAccounts, []);
 });
 
-test("with the setting on, an account entry is applied once however often it is read, and again at another time", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("an account entry is applied once however often it is read, and again at another time", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
   const [entry] = s.manage.feed;
@@ -714,8 +713,8 @@ test("with the setting on, an account entry is applied once however often it is 
   assert.deepEqual((await s.stationFeed()).disabledAccounts, [OWNER], "once, however many times it was disabled");
 });
 
-test("with the setting on, entries of the wrong shape for their kind are skipped and logged, and an account entry is Auth's admin's or system's only", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("entries of the wrong shape for their kind are skipped and logged, and an account entry is Auth's admin's or system's only", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const id = await s.ready();
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
@@ -741,8 +740,8 @@ test("with the setting on, entries of the wrong shape for their kind are skipped
   assert.deepEqual((await s.accountEvents(s.built.id)).map((event) => [event.actor, event.details.admin]), [["system", false]]);
 });
 
-test("with the setting on, an accounts baseline is accepted only naming no integration and no account", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("an accounts baseline is accepted only naming no integration and no account", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const id = await s.ready();
   s.manage.baselineChange();
@@ -764,75 +763,10 @@ test("with the setting on, an accounts baseline is accepted only naming no integ
   assert.equal(await s.repository.baselineApplied(), true);
 });
 
-test("with the setting off, Auth's interrupt and account entries are skipped as not change entries and nothing is written; a revocation's choice is ignored", async (t) => {
-  const s = await setup(t, { authDelegated: true });
-  if (!s) return;
-  const id = await s.ready();
-  const chosen = await s.ready();
-  const live = await s.ready();
-  s.manage.adminChange(id, { status: "revoked", actor: ADMIN, reason: "Abuse", interruptRunning: false });
-  s.manage.adminChange(chosen, { status: "revoked", actor: ADMIN, reason: "Abuse", interruptRunning: true });
-  s.manage.interruptChange(id, { actor: ADMIN, reason: "Interrupt" });
-  s.manage.setOwnerDisabled(OWNER, true, { actor: ADMIN, reason: "Abuse" });
-  assert.deepEqual(s.manage.feed.map((entry) => entry.kind), ["revoked", "revoked", "interrupt_requested", "account_disabled", "owner_disabled"]);
-  // The skipped entries push no Station; the others push the built-in Station.
-  s.notified.length = 0;
-  for (const entry of s.manage.feed.slice(2, 4)) assert.equal(await s.apply(entry), "skipped");
-  assert.deepEqual(s.notified, []);
-  assert.deepEqual(await s.follow(), ["applied", "applied", "skipped", "skipped", "applied"]);
-  assert.deepEqual([...new Set(s.notified)], [s.built.id]);
-  assert.ok(s.logs.includes("Auth change skipped: not a change entry."));
-  const written = await s.db.pool.query("SELECT kind FROM integration_events WHERE kind IN ('integration_interrupt_requested', 'account_disabled', 'account_enabled')");
-  assert.deepEqual(written.rows, []);
-  for (const revoked of [id, chosen]) assert.equal((await s.repository.integration(revoked)).interruptRunning, false);
-  const [entry] = s.manage.feed;
-  assert.deepEqual((await s.events(id)).at(-1).details, { authCursor: entry.cursor, authAt: entry.at, admin: true }, "as before the setting");
-  assert.ok((await s.repository.integration(live)).ownerDisabledAt, "the entries before and after it are followed as they were");
-  assert.equal(Object.hasOwn(await s.stationFeed(), "disabledAccounts"), false);
-});
-
-// The Station's feed reports what was recorded (as Auth's does), but it carries the new fields only while the setting is
-// on: a service with it off, reading the events and rows recorded while it was on, serves the account changes (with their
-// account) and the interrupt kind, but no interruptRunning anywhere and no disabledAccounts.
-test("a service with the setting off serves what was recorded while it was on: account changes and the interrupt kind, without interruptRunning or disabledAccounts", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
-  if (!s) return;
-  const id = await s.ready();
-  const revoked = await s.ready();
-  await s.service.revoke(OWNER, id, { interruptRunning: false });
-  s.manage.setOwnerDisabled(OTHER, true, { actor: ADMIN, reason: "Abuse" });
-  s.manage.adminChange(revoked, { status: "revoked", actor: ADMIN, reason: "Confirmed abuse", interruptRunning: true });
-  s.clock.now += 1000;
-  s.manage.interruptChange(id, { actor: ADMIN, reason: "Still running" });
-  await s.follow();
-  const on = await s.stationFeed();
-  assert.deepEqual(on.disabledAccounts, [OTHER], "while on, the snapshot lists it");
-  assert.equal(on.changes.some((change) => change.kind === "integration_interrupt_requested" && change.interruptRunning === true && change.integration.interruptRunning === true), true, "and the interrupt carries the choice");
-
-  // The same database and rows, read by a service with the setting off.
-  const off = createIntegrationService({
-    repository: s.repository, db: s.db, manage: s.manage, stationFetch: { async get() { return { status: 404, body: "" }; } }, exchange: async () => ({}),
-    now: () => s.clock.now, log: () => {}, notify: () => {}, authChanged: () => {}
-  });
-  const feed = await off.changes(s.built.reportClientId, "0");
-  const account = feed.changes.find((change) => change.kind === "account_disabled");
-  assert.deepEqual(account, { id: account.id, at: account.at, integrationId: null, kind: "account_disabled", state: null, reason: "agora_build", account: OTHER }, "an account change is served as recorded, with its account");
-  assert.equal(Object.hasOwn(feed, "disabledAccounts"), false, "no snapshot of disabled accounts");
-  const interrupt = feed.changes.find((change) => change.kind === "integration_interrupt_requested");
-  assert.ok(interrupt, "the interrupt kind is served");
-  assert.equal(interrupt.integrationId, id);
-  assert.equal(Object.hasOwn(interrupt, "interruptRunning"), false, "without the choice");
-  assert.equal(Object.hasOwn(interrupt.integration, "interruptRunning"), false, "on its integration either");
-  for (const change of feed.changes.filter((entry) => entry.integration)) assert.equal(Object.hasOwn(change, "interruptRunning") || Object.hasOwn(change.integration, "interruptRunning"), false, change.kind);
-  for (const entry of feed.integrations) assert.equal(Object.hasOwn(entry, "interruptRunning"), false, entry.id);
-  assert.equal((await s.repository.integration(id)).interruptRunning, true, "the Portal still has the row's choice");
-  assert.equal(Object.hasOwn(await off.changes(s.built.reportClientId, String(feed.cursor)), "disabledAccounts"), false);
-});
-
 // An account-level entry of Auth's feed is one transaction (D29): its applied mark, the account's availability and one
 // event on each active built-in Station are written together, and each Station is pushed once that has committed.
-test("with the setting on, an account entry updates availability and appends one event to each built-in Station in one transaction, pushing each; read again, or from the start, it writes nothing more", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("an account entry updates availability and appends one event to each built-in Station in one transaction, pushing each; read again, or from the start, it writes nothing more", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const second = s.manage.seedBuiltIn({ id: "stbuiltin2", origin: "https://station2.agora.test", name: "Second", integrations: true, admins: [ADMIN], reportClientId: "s-" + "0".repeat(24) + "b2" });
   assert.equal(await s.service.syncBuiltIn(), true);
@@ -883,8 +817,8 @@ test("with the setting on, an account entry updates availability and appends one
 // Live, every entry is applied in Auth's order as it comes, so a baseline applied while the view is not complete makes
 // it complete from that point: the baseline is recorded and each active built-in Station gets one accounts_baseline
 // change, in the same transaction.
-test("with the setting on and live, a baseline applied while the view is not complete completes it and reaches each built-in Station as one accounts_baseline change, never a custom Station; a later baseline changes nothing for them", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("live, a baseline applied while the view is not complete completes it and reaches each built-in Station as one accounts_baseline change, never a custom Station; a later baseline changes nothing for them", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const second = await secondBuiltIn(s);
   const custom = await s.manage.registerStation({ origin: "https://custom.example", owner: OWNER, reportKey: publicJwk(), actor: OWNER });
@@ -934,8 +868,8 @@ test("with the setting on and live, a baseline applied while the view is not com
   assert.equal(await s.caughtUp(), false);
   assert.deepEqual(await s.written(), after);
   assert.deepEqual(s.notified, []);
-  // A later baseline (Auth turned its setting on again) updates the record and leaves the view complete: the Stations
-  // already have it, and hear nothing more.
+  // A later baseline updates the record and leaves the view complete: the Stations already have it, and hear nothing
+  // more.
   s.clock.now += 1000;
   s.manage.baselineChange();
   const later = s.manage.feed.at(-1);
@@ -947,8 +881,8 @@ test("with the setting on and live, a baseline applied while the view is not com
 
 // Several Portal replicas read Auth's feed: each takes the event lock first, so one entry (one flip to complete, one
 // adoption of a rebuild) is done by the first and found done by the others.
-test("with the setting on, the same account entry applied by two readers at once is applied once, with one event per built-in Station; so is a baseline's flip to complete, and the end of a rebuild", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("the same account entry applied by two readers at once is applied once, with one event per built-in Station; so is a baseline's flip to complete, and the end of a rebuild", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const second = await secondBuiltIn(s);
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
@@ -976,8 +910,8 @@ test("with the setting on, the same account entry applied by two readers at once
   assert.equal(await s.repository.baselineApplied(), true);
 });
 
-test("with the setting on and no built-in Station, availability and the baseline are still recorded and the view completes, and a built-in Station created afterwards starts with every disabled account", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, seeded: false });
+test("with no built-in Station, availability and the baseline are still recorded and the view completes, and a built-in Station created afterwards starts with every disabled account", async (t) => {
+  const s = await setup(t, { seeded: false });
   if (!s) return;
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
   s.manage.accountChange(THIRD, true, { actor: ADMIN, reason: "Abuse" });
@@ -1005,8 +939,8 @@ test("with the setting on and no built-in Station, availability and the baseline
   assert.deepEqual(feed.changes.filter((change) => change.kind.startsWith("account")), []);
 });
 
-test("with the setting on, account entries apply in Auth's feed order whatever Auth's clocks say: disabled then enabled ends enabled, read once or again from the start", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("account entries apply in Auth's feed order whatever Auth's clocks say: disabled then enabled ends enabled, read once or again from the start", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
   s.clock.now += 1000;
@@ -1051,12 +985,11 @@ const READ_AGAIN = "Auth change feed read again.";
 // P1. Once the Portal has skipped an account-level entry, what it applies afterwards could not be trusted to be all of
 // Auth's feed, so it waits: it applies and records no account-level entry, and the Stations hear once that its view is
 // not complete. A reset rebuilds the view from Auth's whole feed, and the Stations then hear only what differs from what
-// they were told, then the baseline.
-test("P1: after an entry skipped with the setting off, a Portal with it on and no reset waits, and the Stations are told once that the view is not complete; after a reset they hear only the differences and the baseline", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+// they were told, then the baseline. Here the skip is an older Portal's, which owed the Stations the news (olderSkip).
+test("P1: after an older Portal skipped an entry, this Portal waits with no reset, and the Stations are told once that the view is not complete; after a reset they hear only the differences and the baseline", async (t) => {
+  const s = await setup(t, { fresh: true });
   if (!s) return;
   const second = await secondBuiltIn(s);
-  const off = s.replica({ on: false });
   const id = await s.ready();
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
   s.manage.accountChange(THIRD, true, { actor: ADMIN, reason: "Abuse" });
@@ -1070,13 +1003,13 @@ test("P1: after an entry skipped with the setting off, a Portal with it on and n
     start[station.id] = await s.cursorOf(station);
   }
 
-  // The setting is off for a while, and Auth enables THIRD: this Portal skips the entry.
+  // An older Portal runs for a while, and Auth enables THIRD: it skips the entry.
   s.manage.accountChange(THIRD, false, { actor: ADMIN, reason: "Appeal" });
-  await s.readAll({ service: off.service, log: off.logs });
+  await s.olderSkip(s.manage.feed.at(-1).cursor);
   assert.equal(await s.repository.baselineApplied(), false, "the view is no longer complete");
-  for (const station of [s.built, second]) assert.deepEqual(await s.told(station, start[station.id]), [], "with the setting off the Stations are told nothing: " + station.id);
+  for (const station of [s.built, second]) assert.deepEqual(await s.told(station, start[station.id]), [], "the older Portal told the Stations nothing: " + station.id);
 
-  // The setting is on again, with no reset. Auth disables OTHER, enables OWNER and writes a new baseline, and an admin
+  // This Portal runs again, with no reset. Auth disables OTHER, enables OWNER and writes a new baseline, and an admin
   // pauses an integration.
   s.clock.now += 1000;
   s.manage.accountChange(OTHER, true, { actor: ADMIN, reason: "Abuse" });
@@ -1111,10 +1044,9 @@ test("P1: after an entry skipped with the setting off, a Portal with it on and n
 
 // P2. A rebuild never replays Auth's history to the Stations or to the live table: it is applied to tables of its own,
 // and only its end state, compared with the live table, reaches them.
-test("P2: a reset after a skip rebuilds without replaying history: no Station hears a superseded state, and the table never says an account is enabled while Auth says it is disabled", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+test("P2: a reset rebuilds without replaying history: no Station hears a superseded state, and the table never says an account is enabled while Auth says it is disabled", async (t) => {
+  const s = await setup(t, { fresh: true });
   if (!s) return;
-  const off = s.replica({ on: false });
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
   s.clock.now += 1000;
   s.manage.accountChange(OWNER, false, { actor: ADMIN, reason: "Appeal" });
@@ -1125,7 +1057,6 @@ test("P2: a reset after a skip rebuilds without replaying history: no Station he
   assert.deepEqual(await s.told(s.built), [["account_disabled", OWNER], ["accounts_baseline", null]], "a first start tells the end state, not the history");
   const start = await s.cursorOf(s.built);
   s.manage.accountChange(THIRD, true, { actor: ADMIN, reason: "Abuse" });
-  await s.readAll({ service: off.service, log: off.logs });
 
   await s.repository.saveAuthChangeCursor(null);
   const listed = [];
@@ -1141,21 +1072,20 @@ test("P2: a reset after a skip rebuilds without replaying history: no Station he
 // P3. Every start-over raises the epoch, and a read pass applies account-level entries only in the epoch it began in. One
 // that was in flight when another replica started over is fenced, so it can never apply a newer entry ahead of the
 // rebuild's older ones.
-test("P3: a start-over while another replica's read is in flight, past an entry skipped with the setting off, fences that read: it stops with the superseded line, and the rebuild ends as Auth's feed says", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+test("P3: a start-over while another replica's read is in flight, past an entry an older Portal skipped, fences that read: it stops with the superseded line, and the rebuild ends as Auth's feed says", async (t) => {
+  const s = await setup(t, { fresh: true });
   if (!s) return;
   const a = s.replica();
   const b = s.replica();
-  const off = s.replica({ on: false });
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
   s.manage.baselineChange();
   await s.readAll({ service: b.service, log: b.logs });
   assert.equal(await s.repository.baselineApplied(), true);
   const start = await s.cursorOf(s.built);
-  // A replica with the setting off skips Auth's enable of OWNER.
+  // An older Portal skips Auth's enable of OWNER.
   s.clock.now += 1000;
   s.manage.accountChange(OWNER, false, { actor: ADMIN, reason: "Appeal" });
-  await s.readAll({ service: off.service, log: off.logs });
+  await s.olderSkip(s.manage.feed.at(-1).cursor);
   // Replica A reads on, past the skip, and is held just before it applies Auth's next entry, a disable.
   s.clock.now += 1000;
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse again" });
@@ -1192,7 +1122,7 @@ test("P3: a start-over while another replica's read is in flight, past an entry 
 // The fence covers a read's cursor too: a pass that began before a start-over saves no cursor, so a rebuild that is cut
 // short starts over again rather than going on from the stale pass's place, past entries the rebuild never applied.
 test("P3: a read pass that began before a start-over saves no cursor, though its page held an integration's entry only; a rebuild cut short then starts over, and ends as Auth's feed says", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+  const s = await setup(t, { fresh: true });
   if (!s) return;
   const a = s.replica();
   const b = s.replica();
@@ -1234,7 +1164,7 @@ test("P3: a read pass that began before a start-over saves no cursor, though its
 // Portal's cursor is ahead of Auth's feed, so it rebuilds from the feed as it now is, and the difference reaches the
 // Stations.
 test("P4: Auth restored from a backup that lost an enable: the cursor is ahead, the Portal rebuilds, and the difference disables the account again; the view is complete with it disabled", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+  const s = await setup(t, { fresh: true });
   if (!s) return;
   const second = await secondBuiltIn(s);
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
@@ -1272,7 +1202,7 @@ test("P4: Auth restored from a backup that lost an enable: the cursor is ahead, 
 // P6. Two Portal replicas start fresh at once over a long feed. Each starts the feed over; a read in an earlier epoch is
 // fenced, and between them the rebuild is applied once each entry, in Auth's order.
 test("P6: two fresh replicas over a long feed rebuild it between them in Auth's order, are never complete mid-rebuild, and tell the Stations only the end state", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+  const s = await setup(t, { fresh: true });
   if (!s) return;
   const accounts = Array.from({ length: 6 }, (_, n) => "ab" + "1".repeat(25) + n);
   const expected = new Map();
@@ -1334,14 +1264,13 @@ const OLDER_IMAGE = "Auth change feed cursor was moved by an older Portal image:
 const olderSave = (s, cursor) => s.db.pool.query("INSERT INTO auth_change_feed (id, cursor) VALUES (true, $1) ON CONFLICT (id) DO UPDATE SET cursor = EXCLUDED.cursor, updated_at = now()", [cursor]);
 
 // I1. An image from before migration 006 skips Auth's account-level entries unrecorded and saves its cursor without the
-// copy this image writes with it (accounts_cursor). The reader takes a cursor that differs from its copy for such a write:
-// with the setting on it starts over, and with it off the Portal waits, as an entry skipped with the setting off makes it.
-test("I1: a cursor an older Portal image moved makes the next read start over with the setting on, with one fixed line; with it off the Portal moves to waiting, owing the Stations the news, and logs nothing new", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+// copy this image writes with it (accounts_cursor). The reader takes a cursor that differs from its copy for such a write,
+// and starts over.
+test("I1: a cursor an older Portal image moved makes the next read start over, with one fixed line", async (t) => {
+  const s = await setup(t, { fresh: true });
   if (!s) return;
   const second = await secondBuiltIn(s);
   const id = await s.ready();
-  const later = await s.ready();
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
   s.manage.baselineChange();
   await s.readAll();
@@ -1364,36 +1293,13 @@ test("I1: a cursor an older Portal image moved makes the next read start over wi
   s.logs.length = 0;
   await s.readAll();
   assert.deepEqual(s.logs.filter((line) => line === OLDER_IMAGE), [], "the cursor this image saved is its own");
-
-  // With the setting off the same save moves the Portal to waiting and owes the Stations the news, as a skipped
-  // account-level entry does; nothing new is logged, and the read goes on from the cursor.
-  const off = s.replica({ on: false });
-  for (const station of [s.built, second]) start[station.id] = await s.cursorOf(station);
-  s.manage.adminChange(later, { status: "paused", actor: ADMIN, reason: "Spam" });
-  await olderSave(s, s.manage.feed.at(-1).cursor);
-  const before = await s.sync();
-  await s.readAll({ service: off.service, log: off.logs });
-  assert.deepEqual(off.logs, [], "nothing new is logged");
-  assert.deepEqual(await s.sync(), { ...before, mode: "waiting", owed: true });
-  assert.equal(await s.repository.baselineApplied(), false);
-  assert.deepEqual(await s.repository.authChangePlace(), { cursor: s.manage.feed.at(-1).cursor, epoch: before.epoch, foreign: false }, "the cursor is taken as it is");
-  for (const station of [s.built, second]) assert.deepEqual(await s.told(station, start[station.id]), [], "with the setting off the Stations are told nothing: " + station.id);
-  // With it on again, the Portal waits and the Stations hear once that the view is not complete; a reset rebuilds it.
-  await s.readAll();
-  for (const station of [s.built, second]) assert.deepEqual(await s.told(station, start[station.id]), [["accounts_incomplete", null]], station.id);
-  assert.equal((await s.sync()).mode, "waiting");
-  await s.repository.saveAuthChangeCursor(null);
-  await s.readAll();
-  assert.deepEqual(await s.view(), { mode: "live", complete: true });
-  assert.equal((await s.repository.integration(later)).state, "paused", "the rebuild reads what the older image moved past");
-  for (const station of [s.built, second]) assert.deepEqual(await s.told(station, start[station.id]), [["accounts_incomplete", null], ["accounts_baseline", null]], station.id);
 });
 
 // The reviewer's probe: the Portal is live and complete, an admin disables X, and an older image reads the entry, skips
 // it unrecorded and saves its cursor past it. Until this image reads, nothing can tell; once it reads, it must never say
 // complete with X missing, and it ends complete with X disabled.
 test("I1 probe: live and complete, an admin disables X, an older image's cursor save moves past it; this image's next read rebuilds, is never complete with X missing, and ends with X disabled", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+  const s = await setup(t, { fresh: true });
   if (!s) return;
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
   s.manage.baselineChange();
@@ -1418,7 +1324,7 @@ test("I1 probe: live and complete, an admin disables X, an older image's cursor 
 // a cursor of its own, saves one further on. Going on from there would skip the entries between, and adopt a rebuild
 // that never applied them; the guard starts over instead.
 test("I1: a rebuild an older image's cursor save would cut short starts over rather than skip the entries between", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+  const s = await setup(t, { fresh: true });
   if (!s) return;
   const accounts = Array.from({ length: 8 }, (_, n) => "ab" + "2".repeat(25) + n);
   for (const account of accounts) s.manage.accountChange(account, true, { actor: ADMIN, reason: "Abuse" });
@@ -1438,7 +1344,7 @@ test("I1: a rebuild an older image's cursor save would cut short starts over rat
 
 // The reset platform.md documents empties the copy with the cursor, so it is not taken for an older image's write.
 test("I1: the documented reset of the Portal's Auth cursor is not taken for an older image's write", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+  const s = await setup(t, { fresh: true });
   if (!s) return;
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
   s.manage.baselineChange();
@@ -1456,8 +1362,8 @@ test("I1: the documented reset of the Portal's Auth cursor is not taken for an o
 
 // A read with no saved cursor starts over each time (an empty feed, or one with no account entry yet), and its rebuild
 // changes nothing and completes nothing: there is nothing to say, so the rebuilt line is not logged on every read.
-test("with the setting on, adopting a rebuild that changed no account and completed nothing logs no line: an empty feed, or one with integration entries only, read again and again", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+test("adopting a rebuild that changed no account and completed nothing logs no line: an empty feed, or one with integration entries only, read again and again", async (t) => {
+  const s = await setup(t, { fresh: true });
   if (!s) return;
   const rebuilt = () => s.logs.filter((line) => line.startsWith("Account availability rebuilt"));
   for (let read = 0; read < 3; read += 1) await s.readAll();
@@ -1482,16 +1388,15 @@ test("with the setting on, adopting a rebuild that changed no account and comple
 // none (nothing new in Auth's feed) logs it at its end at most once an hour, so a Portal that waits says so however quiet
 // Auth's feed is.
 test("I3: waiting, with the cursor at the end of Auth's feed, a read logs the WAITING line once, then not again within the hour, and again after it; a read that skips an entry says it every time", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+  const s = await setup(t, { fresh: true });
   if (!s) return;
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
   s.manage.baselineChange();
   await s.readAll();
-  const off = s.replica({ on: false });
+  // An older Portal skips Auth's enable of OWNER: this one waits.
   s.manage.accountChange(OWNER, false, { actor: ADMIN, reason: "Appeal" });
-  await s.readAll({ service: off.service, log: off.logs });
+  await s.olderSkip(s.manage.feed.at(-1).cursor);
   assert.equal((await s.sync()).mode, "waiting");
-  assert.equal(off.logs.includes(WAITING), false, "with the setting off nothing new is logged");
   const end = await s.savedCursor();
   const said = () => s.logs.filter((line) => line === WAITING).length;
   s.logs.length = 0;
@@ -1523,8 +1428,8 @@ test("I3: waiting, with the cursor at the end of Auth's feed, a read logs the WA
 });
 
 // The Portal says how its view of the accounts changes in counts only, never naming an account.
-test("with the setting on, account availability logs counts only: a rebuild adopted (and whether it completed the view), a live baseline that completes it, and each time it stops being complete", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+test("account availability logs counts only: a rebuild adopted (and whether it completed the view), a live baseline that completes it, and each time it stops being complete", async (t) => {
+  const s = await setup(t, { fresh: true });
   if (!s) return;
   const lines = () => {
     const said = s.logs.filter((line) => line.startsWith("Account availability "));
@@ -1558,8 +1463,8 @@ test("with the setting on, account availability logs counts only: a rebuild adop
 // its own. The view is incomplete at once, and the Stations are told so if they were told it was complete; the live table
 // and the Stations are otherwise left alone until the rebuild has caught up with the end of the feed. Then its differences
 // from the live table, and the baseline it saw, are all the Stations hear.
-test("with the setting on, a start-over makes the view incomplete at once and rebuilds it apart: the live table and the Stations are untouched until the end of the feed, which adopts the rebuild and tells only what differs", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+test("a start-over makes the view incomplete at once and rebuilds it apart: the live table and the Stations are untouched until the end of the feed, which adopts the rebuild and tells only what differs", async (t) => {
+  const s = await setup(t, { fresh: true });
   if (!s) return;
   assert.deepEqual(await s.sync(), { mode: "rebuilding", epoch: 0, rebuildBaseline: null, owed: false }, "a fresh Portal starts by rebuilding");
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
@@ -1611,8 +1516,8 @@ test("with the setting on, a start-over makes the view incomplete at once and re
   assert.equal(await s.service.accountsCaughtUp(pass), false, "live, the end of a read has nothing to do");
 });
 
-test("with the setting on, a rebuild that saw no baseline goes live but stays incomplete: the Stations hear the differences and no accounts_baseline, until a baseline is applied live", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+test("a rebuild that saw no baseline goes live but stays incomplete: the Stations hear the differences and no accounts_baseline, until a baseline is applied live", async (t) => {
+  const s = await setup(t, { fresh: true });
   if (!s) return;
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
   s.manage.accountChange(THIRD, true, { actor: ADMIN, reason: "Abuse" });
@@ -1632,8 +1537,8 @@ test("with the setting on, a rebuild that saw no baseline goes live but stays in
 // A malformed account-level entry can't be applied, and what the Portal applied after it could not be trusted to be all
 // of Auth's feed: the Portal waits. Nothing is forgotten, and a rebuild that meets the same entry waits again, so the view
 // stays incomplete (fail closed) until Auth's feed is fixed.
-test("with the setting on, a malformed account-level entry moves the Portal to waiting: the Stations are told once that the view is not complete, later account-level entries are skipped unrecorded, and a rebuild that meets it again waits again", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
+test("a malformed account-level entry moves the Portal to waiting: the Stations are told once that the view is not complete, later account-level entries are skipped unrecorded, and a rebuild that meets it again waits again", async (t) => {
+  const s = await setup(t, { fresh: true });
   if (!s) return;
   const id = await s.ready();
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
@@ -1675,8 +1580,8 @@ test("with the setting on, a malformed account-level entry moves the Portal to w
   assert.deepEqual(await s.rebuilt(), { entries: 2, availability: 1 }, "the rebuild stopped at it, and is never adopted");
 });
 
-test("with the setting on, every account-level entry the Portal can't apply moves it to waiting, a person's own included, and nothing is recorded or forgotten; a skipped entry of another kind does not", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+test("every account-level entry the Portal can't apply moves it to waiting, a person's own included, and nothing is recorded or forgotten; a skipped entry of another kind does not", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const id = await s.ready();
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
@@ -1705,70 +1610,11 @@ test("with the setting on, every account-level entry the Portal can't apply move
   }
 });
 
-// With the setting off the Portal follows no account-level entry (as before D29). Skipping one, it moves to waiting and
-// clears the view's complete mark, the one internal exception to "off is today's behaviour"; nothing else is touched, and
-// no Station is told, since nothing reaches a Station about accounts with the setting off. The first time a Portal runs
-// with the setting on again, the end of a read tells each built-in Station once that the view is not complete.
-test("with the setting off, an account-level entry is skipped and moves the Portal to waiting, clearing the mark and touching nothing else; the hooks do nothing; the Stations are told the view is not complete only once the setting is on", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true, fresh: true });
-  if (!s) return;
-  const second = await secondBuiltIn(s);
-  const offLogs = [];
-  const off = s.offService(offLogs);
-  const id = await s.ready();
-  s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
-  s.manage.baselineChange();
-  await s.readAll();
-  assert.equal(await s.repository.baselineApplied(), true);
-  s.manage.accountChange(OWNER, false, { actor: ADMIN, reason: "Appeal" });
-  s.manage.baselineChange();
-  s.manage.adminChange(id, { status: "paused", actor: ADMIN, reason: "Spam" });
-  const [, , enabled, baseline, paused] = s.manage.feed;
-  const place = await s.sync();
-  const before = { written: await s.written(), rebuilt: await s.rebuilt(), disabled: await s.repository.disabledAccountList(), baseline: await s.baselineRow() };
-  const start = {};
-  for (const station of [s.built, second]) start[station.id] = await s.cursorOf(station);
-  s.notified.length = 0;
-
-  assert.equal(await off.applyAuthChange(enabled), "skipped", "a Portal with the setting off needs no read pass");
-  assert.deepEqual(await s.sync(), { ...place, mode: "waiting", owed: true });
-  assert.equal(await s.repository.baselineApplied(), false, "the mark is cleared");
-  assert.deepEqual(await s.baselineRow(), { ...before.baseline, complete: false }, "the baseline stays recorded");
-  assert.deepEqual([await s.written(), await s.rebuilt(), await s.repository.disabledAccountList()], [before.written, before.rebuilt, before.disabled], "nothing else is touched");
-  assert.deepEqual(s.notified, []);
-  assert.equal(await off.applyAuthChange(baseline), "skipped");
-  assert.equal(await off.applyAuthChange({ kind: "account_enabled" }), "skipped", "an account-level entry of any shape");
-  assert.equal(await off.applyAuthChange(null), "skipped");
-  assert.equal(await off.applyAuthChange(paused), "applied", "an integration's entry is followed as today");
-  assert.equal((await s.repository.integration(id)).state, "paused");
-  // The hooks of a Portal with the setting off do nothing.
-  assert.equal(await off.accountsStartingOver(), undefined);
-  assert.equal(await off.accountsCaughtUp({ epoch: place.epoch }), false);
-  assert.deepEqual(await s.sync(), { ...place, mode: "waiting", owed: true });
-  assert.deepEqual(await s.written(), before.written);
-  for (const station of [s.built, second]) assert.deepEqual(await s.told(station, start[station.id]), [], station.id);
-  assert.deepEqual(s.notified.filter((stationId) => stationId === second.id), [], "the pause pushed the built-in Station it is on, and nothing else was pushed");
-  assert.deepEqual(offLogs, Array(4).fill("Auth change skipped: not a change entry."), "nothing new is logged");
-
-  // With the setting on again (no reset), the end of a read tells each built-in Station once.
-  s.notified.length = 0;
-  assert.equal(await s.caughtUp(), true);
-  for (const station of [s.built, second]) assert.deepEqual(await s.told(station, start[station.id]), [["accounts_incomplete", null]], station.id);
-  assert.deepEqual([...s.notified].sort(), [s.built.id, second.id].sort());
-  assert.deepEqual(await s.sync(), { ...place, mode: "waiting", owed: false });
-  assert.equal(await s.caughtUp(), false, "once");
-  for (const station of [s.built, second]) assert.deepEqual(await s.told(station, start[station.id]), [["accounts_incomplete", null]], station.id);
-  // A skip with the setting off while the view isn't complete owes the Stations nothing: they already know.
-  assert.equal(await off.applyAuthChange(enabled), "skipped");
-  assert.equal((await s.sync()).owed, false);
-});
-
 // The epoch fences everything account-level a read pass does: an entry, a malformed one included, is refused with
 // stale_pass under the event lock before it does anything, and the end of a stale read does nothing. An integration's
-// entry is not fenced: it keeps its own dedupe. With the setting on, an account-level entry or the end of a read with no
-// pass is a mistake.
-test("with the setting on, a read pass from an earlier epoch is fenced: its account-level entries are refused with stale_pass before they do anything and its end does nothing, while an integration's entry still applies; account-level work needs a pass", async (t) => {
-  const s = await setup(t, { delegatedHostWork: true });
+// entry is not fenced: it keeps its own dedupe. An account-level entry or the end of a read with no pass is a mistake.
+test("a read pass from an earlier epoch is fenced: its account-level entries are refused with stale_pass before they do anything and its end does nothing, while an integration's entry still applies; account-level work needs a pass", async (t) => {
+  const s = await setup(t);
   if (!s) return;
   const id = await s.ready();
   s.manage.accountChange(OWNER, true, { actor: ADMIN, reason: "Abuse" });
@@ -1795,10 +1641,9 @@ test("with the setting on, a read pass from an earlier epoch is fenced: its acco
 // That holds for an entry applied live, for a baseline that completes the view, for a start-over's accounts_incomplete and
 // for the end of a rebuild. (This replaces Phase B's per-Station writes, where the first Station kept its event and its
 // push.)
-test("with the setting on, a failure while appending to the second built-in Station rolls everything back: an entry, a completing baseline, a start-over and the end of a rebuild; no push, and the retry does it once", async (t) => {
+test("a failure while appending to the second built-in Station rolls everything back: an entry, a completing baseline, a start-over and the end of a rebuild; no push, and the retry does it once", async (t) => {
   const control = { failStation: null, failKind: null, appended: [] };
   const s = await setup(t, {
-    delegatedHostWork: true,
     wrap: (repository) => ({
       ...repository,
       appendEvent: async (event, client) => {

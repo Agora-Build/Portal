@@ -542,8 +542,8 @@ test("a change the service refuses as from a stale pass stops the read before it
 });
 
 // An image from before migration 006 saves the cursor alone, so it may have moved it past account-level entries it never
-// applied (D29). The reader asks the service what to do once per read that finds such a cursor: start over (the setting
-// on), with one fixed line, or read on from it (off; the service then waits instead).
+// applied (D29). The reader asks the service what to do once per read that finds such a cursor: start over (the service's
+// answer), with one fixed line, or read on from it (a reader given no such hook).
 test("a cursor moved by an older Portal image is put to the foreignCursor hook: when it says start over the read logs the fixed line and reads from the first entry; otherwise it reads on, logging nothing", async (t) => {
   const events = watched();
   const hooks = {

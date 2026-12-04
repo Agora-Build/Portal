@@ -141,7 +141,7 @@ test("an integration Agora.Build paused shows Paused by Agora.Build, offers no R
   assert.equal((script.match(/confirmed\(\w+, output, \[/g) || []).length, 5, "the only new confirmation is Interrupt running tasks (D29)");
 });
 
-test("with the setting on the page offers the revoke choice, Interrupt running tasks and the notes; with it off none of it shows (D29)", async () => {
+test("the page always offers the revoke choice, Interrupt running tasks and the notes (D29)", async () => {
   const html = await read("account.html");
   const script = await read("integrations.js");
   const exact = (name, text) => "const " + name + " = " + JSON.stringify(text) + ";";
@@ -170,18 +170,18 @@ test("with the setting on the page offers the revoke choice, Interrupt running t
   assert.match(script, /document\.querySelector\("#integration-confirm-option"\)\.hidden = !option;/);
   assert.match(script, /document\.querySelector\("#integration-confirm-check"\)\.checked = false;/);
   assert.match(script, /document\.querySelector\("#integration-confirm-option-text"\)\.textContent = option \|\| "";/);
-  // The revoke asks the choice and sends the answer; the setting off sends no body, as today.
-  assert.match(script, /const hostWork = Boolean\(me\?\.delegatedHostWork\);/);
+  // The revoke asks the choice and sends the answer; every revoke sends interruptRunning, true or false, as the server requires.
+  assert.doesNotMatch(script, /hostWork|delegatedHostWork/);
   assert.match(script, /const change = async \(action, body\) => \{ await request\(path \+ action, \{ method: "POST", body \}\); await loadIntegrations\(\); \};/);
-  assert.match(script, /"Revoke integration", \.\.\.\(hostWork \? \[INTERRUPT_CHOICE\] : \[\]\)\], \(\) => change\("revoke", hostWork \? \{ interruptRunning: document\.querySelector\("#integration-confirm-check"\)\.checked \} : undefined\)\)\);/);
+  assert.match(script, /"Revoke integration", INTERRUPT_CHOICE\], \(\) => change\("revoke", \{ interruptRunning: document\.querySelector\("#integration-confirm-check"\)\.checked \}\)\)\);/);
   // Interrupt running tasks: on a stopped integration still within its 24 hours, behind its own confirmation.
-  assert.match(script, /if \(hostWork && STOPPED\.includes\(state\) && interruptible\(integration\) && !integration\.stationRemoved\) \{/);
+  assert.match(script, /if \(STOPPED\.includes\(state\) && interruptible\(integration\) && !integration\.stationRemoved\) \{/);
   assert.match(script, /el\("button", \{ class: "inline-link", type: "button", text: "Interrupt running tasks", "aria-haspopup": "dialog" \}\)/);
   assert.match(script, /confirmed\(interrupt, output, \["Interrupt running tasks\?", "Tasks from " \+ integration\.name \+ " that are still running on the hosts are interrupted now\. This can't be undone\.", "Interrupt running tasks"\], \(\) => change\("interrupt"\)\)/);
   // The button comes after History in the row's actions, so focus after a revoke (the row is re-rendered without
   // Revoke) goes back to History, the first control, as before.
   const historyAt = script.indexOf("actions.append(history);");
-  assert.ok(historyAt > 0 && historyAt < script.indexOf("if (hostWork && STOPPED.includes(state) && interruptible(integration) && !integration.stationRemoved) {"), "Interrupt running tasks comes after History");
+  assert.ok(historyAt > 0 && historyAt < script.indexOf("if (STOPPED.includes(state) && interruptible(integration) && !integration.stationRemoved) {"), "Interrupt running tasks comes after History");
   assert.ok(script.indexOf("actions.append(interrupt);") > historyAt, "Interrupt running tasks is appended after History");
   // The 24-hour check is one named function, as the server's: a revokedAt of null (never dated) is too late.
   const day = script.match(/^const DAY = .*;$/m)?.[0] || "";
@@ -198,7 +198,7 @@ test("with the setting on the page offers the revoke choice, Interrupt running t
   assert.equal(interruptible({ interruptRunning: false, revokedAt: "not a date" }), false);
   assert.equal(interruptible({ interruptRunning: true, revokedAt: ago(1) }), false, "already asked for");
   // The notes: pause and expiry, and that running tasks were interrupted, as muted notes after the Agora.Build lock note.
-  assert.match(script, /const notes = !hostWork \? \[\] : \[state === "paused" && PAUSE_NOTE, state === "expired" && EXPIRY_NOTE, STOPPED\.includes\(state\) && integration\.interruptRunning && INTERRUPTED_NOTE, appliedNote\(integration\), unconfirmedNote\(integration\), state === "revoked" && integration\.pendingHostRevocation && PENDING_NOTE\]\.filter\(Boolean\);/);
+  assert.match(script, /const notes = \[state === "paused" && PAUSE_NOTE, state === "expired" && EXPIRY_NOTE, STOPPED\.includes\(state\) && integration\.interruptRunning && INTERRUPTED_NOTE, appliedNote\(integration\), unconfirmedNote\(integration\), state === "revoked" && integration\.pendingHostRevocation && PENDING_NOTE\]\.filter\(Boolean\);/);
   assert.match(script, /\.\.\.\(owner && locked \? \[el\("p", \{ class: "muted", text: LOCKED_NOTE \}\)\] : \[\]\),\n\s*\.\.\.notes\.map\(\(note\) => el\("p", \{ class: "muted", text: note \}\)\),/);
   // How a revocation went on the hosts (the `revocation` on a stopped integration's view), one named function per sentence:
   // a revoking integration says how many hosts applied it; a revoked one whose final report said deadline_passed says how
@@ -214,7 +214,7 @@ test("with the setting on the page offers the revoke choice, Interrupt running t
   assert.equal(appliedNote(revocation("revoking", { appliedHosts: 2 })), "Applied on 2 hosts");
   assert.equal(appliedNote(revocation("revoking", { appliedHosts: 64 })), "Applied on 64 hosts");
   assert.equal(appliedNote(revocation("revoking", { appliedHosts: 0 })), "", "no host has applied it yet: no note");
-  assert.equal(appliedNote({ state: "revoking" }), "", "no revocation object (the setting off, or a view from before): no note");
+  assert.equal(appliedNote({ state: "revoking" }), "", "no revocation object (a view from before): no note");
   assert.equal(appliedNote({ state: "revoking", revocation: null }), "");
   assert.equal(appliedNote(revocation("revoked", { appliedHosts: 3, outcome: "all_applied" })), "", "only a revoking row says it");
   assert.equal(appliedNote(revocation("paused", { appliedHosts: 3 })), "");
@@ -228,35 +228,22 @@ test("with the setting on the page offers the revoke choice, Interrupt running t
   assert.equal(unconfirmedNote({ state: "revoked", revocation: null }), "");
   assert.equal(unconfirmedNote(revocation("revoking", { outcome: "deadline_passed", unconfirmedHosts: 2 })), "", "only a revoked row says it");
   assert.equal((script.match(/confirmed\(\w+, output, \[/g) || []).length, 5, "the notes add no confirmation");
-  // The indirect revocations say running tasks continue, only with the setting on; off, the text is today's.
+  // The indirect revocations say running tasks continue.
   const helper = script.match(/^const indirect = .*;$/m)?.[0] || "";
-  assert.equal(helper, "const indirect = (text) => me?.delegatedHostWork ? text + \" \" + INDIRECT_NOTE : text;");
-  const indirect = (account) => new Function("me", "INDIRECT_NOTE", helper + "\nreturn indirect;")(account, "NOTE");
-  assert.equal(indirect(null)("Text."), "Text.");
-  assert.equal(indirect({ account: {} })("Text."), "Text.");
-  assert.equal(indirect({ delegatedHostWork: true })("Text."), "Text. NOTE");
-  // Remove Station has its own helper: with the setting on its text is the two-phase removal's, in place of today's.
-  const removalText = script.match(/^const removalText = .*;$/m)?.[0] || "";
-  assert.equal(removalText, "const removalText = (text) => me?.delegatedHostWork ? REMOVAL_NOTE : text;");
-  const removal = (account) => new Function("me", "REMOVAL_NOTE", removalText + "\nreturn removalText;")(account, "TWO PHASES");
-  assert.equal(removal(null)("Text."), "Text.");
-  assert.equal(removal({ account: {} })("Text."), "Text.");
-  assert.equal(removal({ delegatedHostWork: true })("Text."), "TWO PHASES");
+  assert.equal(helper, "const indirect = (text) => text + \" \" + INDIRECT_NOTE;");
+  const indirect = new Function("INDIRECT_NOTE", helper + "\nreturn indirect;")("NOTE");
+  assert.equal(indirect("Text."), "Text. NOTE");
+  // Remove Station shows the two-phase removal's text alone.
+  assert.doesNotMatch(script, /removalText/);
   assert.match(script, /\["Remove this member\?", indirect\(member\.account \+ " loses this Station, and their integrations on it are revoked\."\), "Remove member"\]/);
-  assert.match(script, /\["Remove " \+ station\.origin \+ "\?", removalText\("Every integration on this Station is revoked and its members lose access\. This can't be undone\."\), "Remove Station"\]/);
+  assert.match(script, /\["Remove " \+ station\.origin \+ "\?", REMOVAL_NOTE, "Remove Station"\]/);
   assert.match(script, /\["Leave " \+ station\.origin \+ "\?", indirect\("You lose this Station, and your integrations on it are revoked\."\), "Leave Station"\]/);
-  // The host-senders line shows only for a signed-in account, with the setting on.
-  assert.match(script, /document\.querySelector\("#host-senders-note"\)\.hidden = !\(shown && me\.delegatedHostWork\);/);
-  // Everything new is behind the setting: each use of the new copy is on a line that tests it.
-  for (const name of ["INTERRUPT_CHOICE", "EXPIRY_NOTE", "PAUSE_NOTE", "INDIRECT_NOTE", "REMOVAL_NOTE", "PENDING_NOTE", "INTERRUPTED_NOTE", "appliedNote", "unconfirmedNote"]) {
-    const uses = script.split("\n").filter((line) => new RegExp("\\b" + name + "\\b").test(line) && !line.startsWith("const " + name + " ="));
-    assert.ok(uses.length, name + " is used");
-    for (const line of uses) assert.match(line, /\bhostWork\b|me\?\.delegatedHostWork/, name + ": " + line.trim());
-  }
+  // The host-senders line shows only for a signed-in account.
+  assert.match(script, /document\.querySelector\("#host-senders-note"\)\.hidden = !shown;/);
   assert.doesNotMatch(script, /console\.|innerHTML/);
 });
 
-test("with the setting on the Stations section shows each refused binding attempt as a muted notice, in the exact copy, the account id as text; with it off none (D29)", async () => {
+test("the Stations section shows each refused binding attempt as a muted notice, in the exact copy, the account id as text (D29)", async () => {
   const script = await read("integrations.js");
   const line = (name) => script.match(new RegExp("^const " + name + " = .*;$", "m"))?.[0] || "";
   const dateLine = line("date");
@@ -276,17 +263,11 @@ test("with the setting on the Stations section shows each refused binding attemp
   assert.equal(bindingNotice(attempt({ accountId: hostile })), "An attempt to bind your R9 account " + hostile + " to another Agora.Build account at the built-in Station was refused (" + day + ").");
   // Anything that isn't one of the two is no notice.
   for (const other of [attempt({ reason: "other" }), attempt({ reason: undefined }), attempt({ reason: "constructor" }), attempt({ kind: "something_else" }), { ...attempt(), kind: undefined }, null, undefined, "x"]) assert.equal(bindingNotice(other), "");
-  // The list shows them first, only with the setting on and only from an array; each is a muted paragraph set as text.
-  assert.match(script, /const notices = me\?\.delegatedHostWork && Array\.isArray\(result\.notices\) \? result\.notices\.map\(bindingNotice\)\.filter\(Boolean\) : \[\];/);
+  // The list shows them first, only from an array; each is a muted paragraph set as text.
+  assert.match(script, /const notices = Array\.isArray\(result\.notices\) \? result\.notices\.map\(bindingNotice\)\.filter\(Boolean\) : \[\];/);
   assert.match(script, /list\.replaceChildren\(\.\.\.notices\.map\(\(text\) => el\("p", \{ class: "muted", text \}\)\), \.\.\.stations\.map\(stationRow\)\);/);
   const loading = script.match(/^async function loadStations[\s\S]*?\n\}$/m)?.[0] || "";
-  assert.ok(loading.includes("const notices = me?.delegatedHostWork") && loading.includes("list.replaceChildren(...notices.map("), "in the Stations list, not the integrations'");
-  // Everything new is behind the setting: each use of the new copy is on a line that tests it.
-  for (const name of ["boundElsewhereNote", "ownerDisabledNote", "bindingNotice"]) {
-    const uses = script.split("\n").filter((entry) => new RegExp("\\b" + name + "\\b").test(entry) && !entry.startsWith("const " + name + " ="));
-    assert.ok(uses.length, name + " is used");
-    for (const entry of uses) assert.match(entry, /\bhostWork\b|me\?\.delegatedHostWork|^const bindingNotice = /, name + ": " + entry.trim());
-  }
+  assert.ok(loading.includes("const notices = Array.isArray(result.notices)") && loading.includes("list.replaceChildren(...notices.map("), "in the Stations list, not the integrations'");
   assert.doesNotMatch(script, /console\.|innerHTML/);
 });
 
@@ -307,9 +288,9 @@ test("a removing Station shows how far its removal has got and offers no actions
   assert.doesNotMatch(row, /el\("button"|membersPanel|confirmed\(|stationDetails/);
   // It is never offered for a new integration, as any Station that isn't active.
   assert.match(script, /stations\.filter\(\(station\) => \(!station\.status \|\| station\.status === "active"\)/);
-  // Remove Station says whether the removal started or the Station is removed (one step: the setting off, or nothing to pass on).
+  // Remove Station says whether the removal started or the Station is removed (one step when there is nothing to pass on).
   assert.match(script, /const answer = await request\("\/api\/stations\/" \+ segment\(station\.id\), \{ method: "DELETE" \}\);\n\s*notify\(answer\.removing \? "Removal started\." : "Station removed\."\);/);
   // Interrupt running tasks stays offered while the Station is removing: only a removed one (stationRemoved) hides it.
-  assert.match(script, /if \(hostWork && STOPPED\.includes\(state\) && interruptible\(integration\) && !integration\.stationRemoved\) \{/);
+  assert.match(script, /if \(STOPPED\.includes\(state\) && interruptible\(integration\) && !integration\.stationRemoved\) \{/);
   assert.doesNotMatch(script, /console\.|innerHTML/);
 });

@@ -65,7 +65,6 @@ async function start(t, options = {}) {
     ...("integrationStack" in options ? { integrationStack: options.integrationStack } : {}),
     ...("integrationRetryMs" in options ? { integrationRetryMs: options.integrationRetryMs } : {}),
     ...("trustProxy" in options ? { trustProxy: options.trustProxy } : {}),
-    ...("delegatedHostWork" in options ? { delegatedHostWork: options.delegatedHostWork } : {}),
     ...(options.log ? { log: (line) => { logs.push(line); options.log(line); } } : {})
   });
   await new Promise((done) => instance.listen(0, "127.0.0.1", done));
@@ -75,17 +74,17 @@ async function start(t, options = {}) {
 
 // A real service on the test database; null (and the test skipped) without PORTAL_TEST_DATABASE_URL.
 // `now` is the service's clock (and Auth's), for the tests that move it.
-async function stack(t, { delegatedHostWork = false, authDelegated = delegatedHostWork, now } = {}) {
+async function stack(t, { now } = {}) {
   const db = await testDatabase(t);
   if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return null; }
-  const manage = fakeManage({ delegated: authDelegated, ...(now ? { now } : {}) });
+  const manage = fakeManage(now ? { now } : {});
   const served = { status: 200, body: "" };
   const stationFetch = { async get() { return { ...served }; } };
   const pushes = [];
   const pushFetch = { async post(url, body) { pushes.push({ url, body }); return { status: 202 }; } };
   const exchanges = [];
   const exchange = async (idToken, origin) => { exchanges.push({ idToken, origin }); return { accessToken: "station-read-token", expiresIn: 300 }; };
-  const service = createIntegrationService({ repository: createRepository(db), db, manage, stationFetch, pushFetch, exchange, log: () => {}, delegatedHostWork, ...(now ? { now } : {}) });
+  const service = createIntegrationService({ repository: createRepository(db), db, manage, stationFetch, pushFetch, exchange, log: () => {}, ...(now ? { now } : {}) });
   t.after(() => service._pushesIdle());
   return { db, manage, served, service, exchanges, pushes };
 }
@@ -140,21 +139,31 @@ test("without the Portal database every Stations and integrations route answers 
   assert.equal((await (await call(app.base, "/api/me", { cookie })).json()).integrationsAvailable, false);
 });
 
-test("/api/me names delegatedHostWork only when it is on: DELEGATED_HOST_WORK=1, or the option; any other value is off", async (t) => {
-  const meOf = async (app) => (await call(app.base, "/api/me", { cookie: (await signIn(app)).cookie })).json();
-  const off = await meOf(await start(t));
-  assert.equal("delegatedHostWork" in off, false, "off by default: the /api/me shape is unchanged");
-  assert.equal(off.integrationsAvailable, false);
-  for (const value of ["0", "true", "", "2", " 1"]) assert.equal("delegatedHostWork" in await meOf(await start(t, { delegatedHostWork: value })), false, JSON.stringify(value));
-  const on = await start(t, { delegatedHostWork: "1" });
-  assert.equal((await meOf(on)).delegatedHostWork, true);
-  const bearer = await on.fake.issueAccessToken({ sub: accountId(), scope: "credits" });
-  assert.equal("delegatedHostWork" in await (await call(on.base, "/api/v1/me", { bearer })).json(), false, "the bearer /api/me shape is unchanged");
+// Delegated host work (D29) is always on, so /api/me names no setting (R7), for the browser session or a token.
+test("/api/me carries no delegatedHostWork, for the browser session or a token", async (t) => {
+  const app = await start(t);
+  const me = await (await call(app.base, "/api/me", { cookie: (await signIn(app)).cookie })).json();
+  assert.equal(Object.hasOwn(me, "delegatedHostWork"), false);
+  assert.equal(me.integrationsAvailable, false);
+  const bearer = await app.fake.issueAccessToken({ sub: accountId(), scope: "credits" });
+  assert.equal(Object.hasOwn(await (await call(app.base, "/api/v1/me", { bearer })).json(), "delegatedHostWork"), false, "the bearer /api/me shape is unchanged");
+});
+
+// R1: the old switch is no longer read. Set to anything (1 included), the server says so once as it starts; unset or
+// empty, it says nothing.
+const NO_LONGER_READ = "DELEGATED_HOST_WORK is no longer read: delegated host work is always on (D29).";
+test("DELEGATED_HOST_WORK set is logged once at start as no longer read; unset or empty, nothing is logged", async (t) => {
   const saved = process.env.DELEGATED_HOST_WORK;
   t.after(() => { if (saved === undefined) delete process.env.DELEGATED_HOST_WORK; else process.env.DELEGATED_HOST_WORK = saved; });
-  process.env.DELEGATED_HOST_WORK = "1";
-  assert.equal((await meOf(await start(t))).delegatedHostWork, true, "the environment, when the option is absent");
-  assert.equal("delegatedHostWork" in await meOf(await start(t, { delegatedHostWork: "0" })), false, "the option wins over the environment");
+  for (const [value, times] of [["1", 1], ["0", 1], [undefined, 0], ["", 0]]) {
+    if (value === undefined) delete process.env.DELEGATED_HOST_WORK;
+    else process.env.DELEGATED_HOST_WORK = value;
+    const app = await start(t);
+    // Requests after the start add nothing.
+    await call(app.base, "/api/me", { cookie: (await signIn(app)).cookie });
+    assert.equal(app.logs.filter((line) => line === NO_LONGER_READ).length, times, JSON.stringify(value));
+    assert.equal(app.logs.some((line) => line.includes("DELEGATED_HOST_WORK") && line !== NO_LONGER_READ), false, "no other line names it");
+  }
 });
 
 test("missing Auth settings leave the integrations unavailable, logged once by setting name", () => {
@@ -264,7 +273,7 @@ test("a browser account registers, shares and removes a Station and manages an i
   assert.ok((await rotated.json()).kid);
   const history = await (await call(app.base, "/api/integrations/" + integration.id + "/events", { cookie: owner.cookie })).json();
   assert.ok(history.events.some((event) => event.kind === "integration_created" && event.actor === "you"));
-  assert.equal((await (await action("revoke")).json()).state, "revoked", "never provisioned, so revoked at once");
+  assert.equal((await (await action("revoke", { interruptRunning: false })).json()).state, "revoked", "never provisioned, so revoked at once");
 
   const removed = await call(app.base, "/api/stations/" + station.id, { cookie: owner.cookie, method: "DELETE" });
   assert.deepEqual([removed.status, await removed.json()], [200, { removed: true }]);
@@ -282,12 +291,12 @@ test("browser routes refuse guests, other sites, bearer tokens and malformed IDs
   const crossOrigin = await call(app.base, "/api/stations/challenges", { cookie, method: "POST", data: { origin: "https://one.example" }, headers: { Origin: "https://evil.example" } });
   assert.equal(crossOrigin.status, 403);
   const bearer = await app.fake.issueAccessToken({ scope: "integrations:read integrations:approve" });
-  for (const [path, method] of [["/api/stations", "GET"], ["/api/stations/challenges", "POST"], ["/api/integrations/abc/pause", "POST"], ["/api/stations/abc/read-token", "POST"]]) {
+  // GET /api/stations with a token is the directory (D29), at /api/v1/stations only: tested with the directory.
+  for (const [path, method] of [["/api/stations/challenges", "POST"], ["/api/integrations/abc/pause", "POST"], ["/api/stations/abc/read-token", "POST"]]) {
     const response = await call(app.base, path, { bearer, method });
     assert.equal(response.status, 403, path);
     assert.match((await response.json()).error, /browser session/);
   }
-  assert.equal((await call(app.base, "/api/v1/stations", { bearer })).status, 404, "no v1 route for the browser list");
   for (const path of ["/api/stations/bad.id/members", "/api/stations/" + "a".repeat(65) + "/members", "/api/stations/abc/members/not-an-account", "/api/integrations/bad.id/events", "/api/stations/abc/unknown"]) {
     assert.equal((await call(app.base, path, { cookie })).status, 404, path);
   }
@@ -342,7 +351,7 @@ test("routes that call Auth are limited per account: lists 60 a minute, changes 
   const approver = await app.fake.issueAccessToken({ sub: busy.sub, scope: "integrations:approve" });
   assert.equal((await call(app.base, "/api/v1/integrations/i-unknown/approval", { bearer: approver, method: "POST", data: { r9Svc: R9 } })).status, 429);
   assert.equal((await call(app.base, "/api/stations", { cookie: other.cookie })).status, 200, "another account is not limited");
-  assert.equal((await call(app.base, "/api/integrations/i-unknown/revoke", { cookie: other.cookie, method: "POST" })).status, 404);
+  assert.equal((await call(app.base, "/api/integrations/i-unknown/revoke", { cookie: other.cookie, method: "POST", data: { interruptRunning: false } })).status, 404);
 });
 
 test("the v1 integration list and approval take scoped access tokens", async (t) => {
@@ -372,13 +381,13 @@ test("the v1 integration list and approval take scoped access tokens", async (t)
   assert.equal((await call(app.base, "/api/v1/integrations/bad.id/approval", { bearer: approver, method: "POST", data: { r9Svc: R9 } })).status, 404);
 });
 
-// D29: a revocation states whether to interrupt running tasks, from the browser and from Astation (the setting on).
+// D29: a revocation states whether to interrupt running tasks, from the browser and from Astation.
 const INTERRUPT_RUNNING = "Say whether to interrupt running tasks: send interruptRunning as true or false.";
 
-test("with the setting on, the browser's revoke must say whether to interrupt running tasks", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true });
+test("the browser's revoke must say whether to interrupt running tasks", async (t) => {
+  const integrations = await stack(t);
   if (!integrations) return;
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: integrations.service });
   const owner = await signIn(app);
   const { station } = await registerStation(app, integrations, owner.cookie);
   const revoke = (id, data) => call(app.base, "/api/integrations/" + id + "/revoke", { cookie: owner.cookie, method: "POST", data });
@@ -405,10 +414,10 @@ test("with the setting on, the browser's revoke must say whether to interrupt ru
   assert.equal((await revoke("i-unknown", { interruptRunning: false })).status, 404);
 });
 
-test("with the setting on, Astation revokes at POST /api/v1/integrations/<id>/revoke with integrations:approve, for the owner only", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true });
+test("Astation revokes at POST /api/v1/integrations/<id>/revoke with integrations:approve, for the owner only", async (t) => {
+  const integrations = await stack(t);
   if (!integrations) return;
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: integrations.service });
   const owner = await signIn(app);
   const { station } = await registerStation(app, integrations, owner.cookie);
   const integration = await createIntegration(app, owner.cookie, station.id);
@@ -454,10 +463,10 @@ test("with the setting on, Astation revokes at POST /api/v1/integrations/<id>/re
 });
 
 // Issue 38: Astation's mirror of a manager's "revoke and interrupt" converges after someone else's revoke without it.
-test("with the setting on, Astation's revoke with true on an integration someone else already revoked answers 200 with interruptRunning true, once", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true });
+test("Astation's revoke with true on an integration someone else already revoked answers 200 with interruptRunning true, once", async (t) => {
+  const integrations = await stack(t);
   if (!integrations) return;
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: integrations.service });
   const stationOwner = await signIn(app);
   const { station } = await registerStation(app, integrations, stationOwner.cookie);
   const member = await signIn(app);
@@ -486,61 +495,13 @@ test("with the setting on, Astation's revoke with true on an integration someone
   assert.equal((await (await call(app.base, "/api/integrations", { cookie: member.cookie })).json()).integrations.find((entry) => entry.id === integration.id).interruptRunning, true);
 });
 
-// Auth's setting is turned on first (docs/platform.md); if the order is broken, only a ticked revoke is refused, by Auth.
-test("with the Portal's setting on and Auth's off, the browser's and Astation's unticked revokes work and a ticked one is Auth's 400", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true, authDelegated: false });
-  if (!integrations) return;
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
-  const owner = await signIn(app);
-  const { station } = await registerStation(app, integrations, owner.cookie);
-  const approver = await app.fake.issueAccessToken({ sub: owner.sub, client_id: "astation", scope: "integrations:approve" });
-  const browser = (id, interruptRunning) => call(app.base, "/api/integrations/" + id + "/revoke", { cookie: owner.cookie, method: "POST", data: { interruptRunning } });
-  const native = (id, interruptRunning) => call(app.base, "/api/v1/integrations/" + id + "/revoke", { bearer: approver, method: "POST", data: { interruptRunning } });
-  const stateOf = async (id) => (await integrations.service.integrations(owner.sub)).integrations.find((entry) => entry.id === id).state;
-  for (const [name, revoke] of [["browser", browser], ["native", native]]) {
-    const unticked = await createIntegration(app, owner.cookie, station.id);
-    const done = await revoke(unticked.id, false);
-    assert.equal(done.status, 200, name + ": unticked");
-    assert.deepEqual([(await done.json()).interruptRunning, integrations.manage.sent.at(-1).fields.interruptRunning], [false, undefined], name + ": Auth was sent no choice");
-    const ticked = await createIntegration(app, owner.cookie, station.id);
-    const refused = await revoke(ticked.id, true);
-    assert.deepEqual([refused.status, await refused.json()], [400, { error: "Auth refused this request.", code: "invalid_request" }], name + ": ticked");
-    assert.equal(await stateOf(ticked.id), "awaiting_approval", name + ": nothing was written");
-  }
-});
+// D29: the later "interrupt running tasks": the browser session only.
+const INTERRUPT_LATE = "Running tasks can be interrupted only within 24 hours of the revocation.";
 
-test("with the setting off, the browser's revoke reads no body and Astation's native revoke does not exist", async (t) => {
+test("POST /api/integrations/<id>/interrupt adds the interrupt for the owner and the Station's owner, for the browser session only", async (t) => {
   const integrations = await stack(t);
   if (!integrations) return;
   const app = await start(t, { integrations: integrations.service });
-  const owner = await signIn(app);
-  const { station } = await registerStation(app, integrations, owner.cookie);
-  const first = await createIntegration(app, owner.cookie, station.id);
-  const second = await createIntegration(app, owner.cookie, station.id);
-  const approver = await app.fake.issueAccessToken({ sub: owner.sub, client_id: "astation", scope: "integrations:approve" });
-  const nativePath = "/api/v1/integrations/" + first.id + "/revoke";
-  const missing = await call(app.base, nativePath, { bearer: approver, method: "POST", data: { interruptRunning: true } });
-  assert.deepEqual([missing.status, (await missing.json()).error], [404, "This API was not found. See https://github.com/Agora-Build/Portal/blob/main/docs/platform.md for the /api/v1 routes."]);
-  const token = await call(app.base, "/api/integrations/" + first.id + "/revoke", { bearer: approver, method: "POST" });
-  assert.equal(token.status, 403, "a token on the browser path is refused as today");
-  assert.match((await token.json()).error, /browser session/);
-  const revoked = await call(app.base, "/api/integrations/" + first.id + "/revoke", { cookie: owner.cookie, method: "POST" });
-  assert.equal(revoked.status, 200, "no body, no 415");
-  const view = await revoked.json();
-  assert.equal(view.state, "revoked");
-  assert.equal(Object.hasOwn(view, "interruptRunning") || Object.hasOwn(view, "revokedAt"), false);
-  const given = await call(app.base, "/api/integrations/" + second.id + "/revoke", { cookie: owner.cookie, method: "POST", data: { interruptRunning: true } });
-  assert.equal(given.status, 200, "a body is not read");
-  assert.equal(integrations.manage.integrationRecords.find((entry) => entry.clientId === second.id).interruptRunning, undefined);
-});
-
-// D29: the later "interrupt running tasks": the browser session only, the setting on only.
-const INTERRUPT_LATE = "Running tasks can be interrupted only within 24 hours of the revocation.";
-
-test("with the setting on, POST /api/integrations/<id>/interrupt adds the interrupt for the owner and the Station's owner, for the browser session only", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true });
-  if (!integrations) return;
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
   const owner = await signIn(app);
   const { station } = await registerStation(app, integrations, owner.cookie);
   const friend = await signIn(app);
@@ -596,10 +557,10 @@ test("with the setting on, POST /api/integrations/<id>/interrupt adds the interr
   assert.equal((await call(app.base, "/api/integrations/" + mine.id + "/interrupt", { cookie: owner.cookie })).status, 404, "GET is not a route");
 });
 
-test("with the setting on, an integration of a removed Station answers the interrupt 409 station_removed, and its listed view says stationRemoved", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true });
+test("an integration of a removed Station answers the interrupt 409 station_removed, and its listed view says stationRemoved", async (t) => {
+  const integrations = await stack(t);
   if (!integrations) return;
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: integrations.service });
   const owner = await signIn(app);
   const { station } = await registerStation(app, integrations, owner.cookie);
   const mine = await createIntegration(app, owner.cookie, station.id);
@@ -611,57 +572,37 @@ test("with the setting on, an integration of a removed Station answers the inter
   assert.deepEqual([listed.state, listed.stationRemoved, listed.interruptRunning], ["revoked", true, false]);
 });
 
-test("the interrupt shares the change budget, and with the setting off the route does not exist", async (t) => {
-  const on = await stack(t, { delegatedHostWork: true });
+test("the interrupt shares the change budget", async (t) => {
+  const on = await stack(t);
   if (!on) return;
-  const app = await start(t, { integrations: on.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: on.service });
   const owner = await signIn(app);
   let last;
   for (let count = 0; count < 31; count += 1) last = await call(app.base, "/api/integrations/i-unknown/interrupt", { cookie: owner.cookie, method: "POST" });
   assert.equal(last.status, 429, "30 changes a minute, shared with revoke and the rest");
-
-  const integrations = await stack(t);
-  const off = await start(t, { integrations: integrations.service });
-  const person = await signIn(off);
-  const { station } = await registerStation(off, integrations, person.cookie);
-  const created = await createIntegration(off, person.cookie, station.id);
-  assert.equal((await call(off.base, "/api/integrations/" + created.id + "/revoke", { cookie: person.cookie, method: "POST" })).status, 200);
-  const calls = integrations.manage.calls.length;
-  const response = await call(off.base, "/api/integrations/" + created.id + "/interrupt", { cookie: person.cookie, method: "POST", data: { interruptRunning: true } });
-  assert.deepEqual([response.status, (await response.json()).error], [404, "This page or service was not found."]);
-  const approver = await off.fake.issueAccessToken({ sub: person.sub, client_id: "astation", scope: "integrations:approve" });
-  assert.equal((await call(off.base, "/api/integrations/" + created.id + "/interrupt", { bearer: approver, method: "POST" })).status, 403, "a token is refused as on any browser route");
-  assert.deepEqual([integrations.manage.calls.length, (await integrations.service.integrations(person.sub)).integrations[0].interruptRunning], [calls, undefined]);
 });
 
-// The data side's setting comes from the environment through the stack: integrationsFromEnv, createIntegrationStack, the service.
-test("DELEGATED_HOST_WORK=1 reaches the service through integrationsFromEnv, and the stack's service serves the choice end to end", async (t) => {
+// The stack from the environment, integrationsFromEnv, and createIntegrationStack's service carry the revoke's choice (D29).
+test("the service integrationsFromEnv builds needs the revoke's choice, and the stack's service serves the choice end to end", async (t) => {
   const settings = { AUTH_ISSUER: issuer, PORTAL_CLIENT_SECRET: clientSecret, DATABASE_URL: "postgres://unused@127.0.0.1:1/none" };
-  const on = integrationsFromEnv({ ...settings, DELEGATED_HOST_WORK: "1" }, { idp: null, log: () => {} });
-  t.after(() => on.close());
+  const fromEnv = integrationsFromEnv(settings, { idp: null, log: () => {} });
+  t.after(() => fromEnv.close());
   // Refused before any database work, so this stack needs none.
-  await assert.rejects(on.service.revoke(accountId(), "i-1", {}), (error) => error.status === 400 && error.details?.code === "interrupt_running");
-  // With the variable unset (or anything but "1") the data side is off too: a browser revoke needs no body, so it gets
-  // past that check and fails only at this stack's unreachable database.
-  const unreachable = (error) => !(error instanceof AppError);
-  for (const value of [undefined, "", "0", "true", "11"]) {
-    const off = integrationsFromEnv({ ...settings, ...(value === undefined ? {} : { DELEGATED_HOST_WORK: value }) }, { idp: null, log: () => {} });
-    t.after(() => off.close());
-    await assert.rejects(off.service.revoke(accountId(), "i-1"), unreachable, JSON.stringify(value));
-    await assert.rejects(off.service.revokeNative(accountId(), "i-1", {}), (error) => error.status === 404, "no native revoke: " + JSON.stringify(value));
-  }
+  const choice = (error) => error.status === 400 && error.details?.code === "interrupt_running";
+  await assert.rejects(fromEnv.service.revoke(accountId(), "i-1", {}), choice);
+  await assert.rejects(fromEnv.service.revokeNative(accountId(), "i-1", {}), choice, "the native revoke too");
 
   const db = await testDatabase(t);
   if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return; }
-  const manage = fakeManage({ delegated: true });
+  const manage = fakeManage();
   const served = { body: "" };
   const stationFetch = { async get() { return { status: 200, body: served.body }; } };
   const pushFetch = { async post() { return { status: 202 }; } };
   // The stack closes its database when the server stops; the test database closes with the test.
   const stackDb = { ...db, close: async () => {} };
-  const integrationStack = createIntegrationStack({ db: stackDb, manage, idp: null, log: () => {}, stationFetch, pushFetch, delegatedHostWork: true, authChanges: { pollMs: 3600000, minGapMs: 5 } });
+  const integrationStack = createIntegrationStack({ db: stackDb, manage, idp: null, log: () => {}, stationFetch, pushFetch, authChanges: { pollMs: 3600000, minGapMs: 5 } });
   t.after(() => integrationStack.service._pushesIdle());
-  const app = await start(t, { integrationStack, delegatedHostWork: "1" });
+  const app = await start(t, { integrationStack });
   const owner = await signIn(app);
   await integrationStack.ready();
   const { station } = await registerStation(app, { served }, owner.cookie);
@@ -717,12 +658,11 @@ test("Station reports and the change feed take only the Station's station.report
   assert.equal(unversionedFeed.status, 404);
 });
 
-// The exact-cursor checkpoint (D29): ?checkpoint=1 on the change feed, with the same token and limits, and only with the
-// setting on.
-test("with the setting on, ?checkpoint=1 answers the Station's checkpoint; with it off the parameter is ignored", async (t) => {
-  const on = await stack(t, { delegatedHostWork: true });
+// The exact-cursor checkpoint (D29): ?checkpoint=1 on the change feed, with the same token and limits.
+test("?checkpoint=1 answers the Station's checkpoint", async (t) => {
+  const on = await stack(t);
   if (!on) return;
-  const app = await start(t, { integrations: on.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: on.service });
   const owner = await signIn(app);
   const { station } = await registerStation(app, on, owner.cookie);
   const integration = await createIntegration(app, owner.cookie, station.id);
@@ -746,20 +686,6 @@ test("with the setting on, ?checkpoint=1 answers the Station's checkpoint; with 
   // The same token and scope as the feed.
   assertScope(await call(app.base, "/api/v1/stations/changes?checkpoint=1", { bearer: await app.fake.issueAccessToken({ sub: owner.sub, client_id: station.reportClientId, scope: "credits" }) }), "station.report");
   assert.equal((await call(app.base, "/api/v1/stations/changes?checkpoint=1", { cookie: owner.cookie })).status, 401, "a browser session cannot read it");
-
-  const integrations = await stack(t);
-  if (!integrations) return;
-  const off = await start(t, { integrations: integrations.service });
-  const person = await signIn(off);
-  const registered = await registerStation(off, integrations, person.cookie);
-  await createIntegration(off, person.cookie, registered.station.id);
-  const offToken = await off.fake.issueAccessToken({ sub: person.sub, client_id: registered.station.reportClientId, scope: "station.report" });
-  const today = await (await call(off.base, "/api/v1/stations/changes?cursor=0", { bearer: offToken })).json();
-  const ignored = await call(off.base, "/api/v1/stations/changes?checkpoint=1", { bearer: offToken });
-  assert.equal(ignored.status, 200);
-  assert.deepEqual(await ignored.json(), today, "today's cursor-0 answer, with no checkpoint key");
-  assert.equal(Object.hasOwn(today, "checkpoint"), false);
-  assert.equal(Array.isArray(today.integrations), true);
 });
 
 const STATION_CLIENT = "s-" + "0".repeat(24) + "bs";
@@ -780,12 +706,12 @@ test("a Station report client's own token reaches only the report routes and nev
   assert.equal((await app.store.snapshot()).accounts.some((account) => account.id === STATION_CLIENT), false, "no Portal account for the report client");
 });
 
-// D29 Phase B: a Station's revocation reports over HTTP (the setting on). A final names at most 100 hosts of 128
+// D29 Phase B: a Station's revocation reports over HTTP. A final names at most 100 hosts of 128
 // characters, which fits the 16 KiB body limit.
-test("with the setting on, a Station sends revocation_applied and the final revoked at /api/v1/stations/reports", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true });
+test("a Station sends revocation_applied and the final revoked at /api/v1/stations/reports", async (t) => {
+  const integrations = await stack(t);
   if (!integrations) return;
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: integrations.service });
   const owner = await signIn(app);
   const { station } = await registerStation(app, integrations, owner.cookie);
   const integration = await createIntegration(app, owner.cookie, station.id);
@@ -819,12 +745,12 @@ test("with the setting on, a Station sends revocation_applied and the final revo
   assert.deepEqual(mine.revocation, { appliedHosts: 1, outcome: "deadline_passed", unconfirmedHosts: 100 });
 });
 
-test("with the setting on, the built-in Station sends binding reports at /api/v1/stations/reports and the account's list shows its refused attempts; a custom Station is 403 and with it off they are 400", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true });
+test("the built-in Station sends binding reports at /api/v1/stations/reports and the account's list shows its refused attempts; a custom Station is 403", async (t) => {
+  const integrations = await stack(t);
   if (!integrations) return;
   const built = integrations.manage.seedBuiltIn({ integrations: true });
   await integrations.service.syncBuiltIn();
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: integrations.service });
   const owner = await signIn(app);
   const { station } = await registerStation(app, integrations, owner.cookie);
   const genesisHash = "b".repeat(64);
@@ -858,18 +784,6 @@ test("with the setting on, the built-in Station sends binding reports at /api/v1
   // Without the Station's scope it is no report at all.
   const readToken = await app.fake.issueAccessToken({ sub: owner.sub, client_id: built.reportClientId, scope: "integrations:read" });
   assertScope(await report(changed, readToken), "station.report");
-
-  // With the setting off: today's report body rules, and a list as it was.
-  const off = await stack(t);
-  const offBuilt = off.manage.seedBuiltIn({ integrations: true });
-  await off.service.syncBuiltIn();
-  const offApp = await start(t, { integrations: off.service });
-  const offOwner = await signIn(offApp);
-  const offToken = await offApp.fake.issueAccessToken({ sub: offOwner.sub, client_id: offBuilt.reportClientId, scope: "station.report" });
-  const rejected = await call(offApp.base, "/api/v1/stations/reports", { bearer: offToken, method: "POST", data: { ...changed, account: offOwner.sub } });
-  assert.deepEqual([rejected.status, (await rejected.json()).code], [400, "report"]);
-  const list = await (await call(offApp.base, "/api/stations", { cookie: offOwner.cookie })).json();
-  assert.equal("notices" in list, false);
 });
 
 test("a read token for a Station comes from exchanging the session's ID token", async (t) => {
@@ -951,7 +865,10 @@ test("an Agora.Build admin's browser session and tokens list only the admin's ow
   assert.deepEqual(await roles(await call(app.base, "/api/integrations", { cookie: boss.cookie })), [[own, "owner"]]);
   const bearer = await app.fake.issueAccessToken({ sub: admin, scope: "integrations:read integrations:approve" });
   assert.deepEqual(await roles(await call(app.base, "/api/v1/integrations", { bearer })), [[own, "owner"]]);
-  for (const action of ["pause", "revoke", "resume"]) assert.equal((await call(app.base, "/api/integrations/" + theirs + "/" + action, { cookie: boss.cookie, method: "POST" })).status, 404, action);
+  for (const action of ["pause", "revoke", "resume"]) {
+    const data = action === "revoke" ? { interruptRunning: false } : undefined;
+    assert.equal((await call(app.base, "/api/integrations/" + theirs + "/" + action, { cookie: boss.cookie, method: "POST", data })).status, 404, action);
+  }
   assert.equal((await call(app.base, "/api/integrations/" + theirs + "/events", { cookie: boss.cookie })).status, 404);
   assert.equal((await integrations.service.integrations(owner.sub)).integrations[0].state, "awaiting_approval", "nothing changed");
   await integrations.service._pushesIdle();
@@ -1033,33 +950,26 @@ test("the stack reads Auth's change feed once it is ready and again on each nudg
 
 // The stack wires the reader's hooks and its read pass to the service (D29): the first read starts the feed over and
 // rebuilds the accounts, every change in the pass's epoch, and when it reaches the end the rebuild is adopted: the view is
-// complete and each built-in Station is told the end state. With the setting off the same feed completes nothing.
-async function readAccountsThroughTheStack(t, delegatedHostWork) {
+// complete and each built-in Station is told the end state.
+test("the stack's reader tells the service when it has caught up: the baseline completes and reaches the built-in Station", async (t) => {
   const db = await testDatabase(t);
   if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return; }
   const admin = accountId();
   const owner = accountId();
-  const manage = fakeManage({ delegated: true });
+  const manage = fakeManage();
   const built = manage.seedBuiltIn({ integrations: true, admins: [admin] });
   manage.accountChange(owner, true, { actor: admin, reason: "Abuse" });
   manage.baselineChange();
-  const integrations = createIntegrationStack({ db: { ...db, close: async () => {} }, manage, idp: null, log: () => {}, delegatedHostWork, authChanges: { pollMs: 3600000, minGapMs: 5 } });
+  const integrations = createIntegrationStack({ db: { ...db, close: async () => {} }, manage, idp: null, log: () => {}, authChanges: { pollMs: 3600000, minGapMs: 5 } });
   await integrations.ready();
   await waitFor(async () => (await db.pool.query("SELECT cursor FROM auth_change_feed")).rows[0]?.cursor === manage.feed.at(-1).cursor, "the whole feed read");
   const complete = async () => (await db.pool.query("SELECT complete FROM account_baseline")).rows.map((row) => row.complete);
-  if (delegatedHostWork) {
-    await waitFor(async () => (await complete()).includes(true), "the baseline completed");
-    const feed = await integrations.service.changes(built.reportClientId, "0");
-    assert.deepEqual(feed.changes.filter((change) => change.kind.startsWith("account")).map((change) => [change.kind, change.account]), [["account_disabled", owner], ["accounts_baseline", null]]);
-    assert.deepEqual(feed.disabledAccounts, [owner]);
-  } else {
-    assert.deepEqual(await complete(), [], "no mark with the setting off");
-    assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM integration_events WHERE kind IN ('account_disabled', 'accounts_baseline')")).rows[0].n, 0);
-  }
+  await waitFor(async () => (await complete()).includes(true), "the baseline completed");
+  const feed = await integrations.service.changes(built.reportClientId, "0");
+  assert.deepEqual(feed.changes.filter((change) => change.kind.startsWith("account")).map((change) => [change.kind, change.account]), [["account_disabled", owner], ["accounts_baseline", null]]);
+  assert.deepEqual(feed.disabledAccounts, [owner]);
   await integrations.close();
-}
-test("the stack's reader tells the service when it has caught up: with the setting on the baseline completes and reaches the built-in Station", (t) => readAccountsThroughTheStack(t, true));
-test("the stack's reader with the setting off completes nothing and records nothing of Auth's account entries", (t) => readAccountsThroughTheStack(t, false));
+});
 
 test("a nudge before the stack is ready asks for nothing: no ready() retries and no log per nudge while the database is down", async () => {
   const calls = [];
@@ -1184,21 +1094,24 @@ test("a nudge asks the running stack for a read: it never starts, retries or log
 });
 
 test("the stack starts when the server starts, without holding up the server, and the start is retried until it succeeds", async (t) => {
+  const db = await testDatabase(t);
+  if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return; }
+  // The test database, whose first migration fails; the reader's first read starts Auth's feed over in it (D29). The
+  // stack's close is recorded; the test database closes with the test.
   const calls = [];
   let failMigrate = true;
-  const db = {
-    pool: { async query() { return { rows: [] }; } },
-    async migrate() { calls.push("migrate"); if (failMigrate) { failMigrate = false; throw Object.assign(new Error("down"), { code: "ECONNREFUSED" }); } return []; },
-    async ensureEventPartitions() { return []; },
+  const stackDb = {
+    ...db,
+    async migrate() { calls.push("migrate"); if (failMigrate) { failMigrate = false; throw Object.assign(new Error("down"), { code: "ECONNREFUSED" }); } return db.migrate(); },
     async close() { calls.push("close"); }
   };
   const manage = fakeManage();
   const reads = () => manage.calls.filter((name) => name === "integrationChanges").length;
   const stackLogs = [];
-  const stack = createIntegrationStack({ db, manage, idp: null, log: (line) => stackLogs.push(line), authChanges: { pollMs: 3600000, minGapMs: 5 } });
+  const stack = createIntegrationStack({ db: stackDb, manage, idp: null, log: (line) => stackLogs.push(line), authChanges: { pollMs: 3600000, minGapMs: 5 } });
   const app = await start(t, { integrationStack: stack, integrationRetryMs: { first: 20, max: 40 } });
   // No request has asked for the stack: it started itself, failed once, and tried again.
-  await waitFor(() => reads() === 1, "the reader's first read");
+  await waitFor(() => reads() === 1, "the reader's first read", 15000);
   assert.deepEqual(calls, ["migrate", "migrate"]);
   assert.deepEqual(stackLogs, ["Portal database is not ready: ECONNREFUSED."]);
   assert.deepEqual(stackLines(app), ["Stations and integrations did not start; trying again in 1 s."], "a fixed message and the delay, nothing from the error");
@@ -1249,15 +1162,16 @@ test("a start that fails with a non-Error, or whose log throws, is still retried
   assert.ok(stackLines(app).every((line) => /^Stations and integrations did not start(; trying again in 1 s)?\.$/.test(line)), "no code that is not a plain code, nothing from the error: " + JSON.stringify(stackLines(app)));
 });
 
-test("close() stops reading Auth's change feed", async () => {
-  // A database whose every query finds nothing: an empty cursor, no built-in Stations.
-  const db = { pool: { async query() { return { rows: [] }; } }, async migrate() { return []; }, async ensureEventPartitions() { return []; }, async close() {} };
+test("close() stops reading Auth's change feed", async (t) => {
+  const db = await testDatabase(t);
+  if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return; }
+  // The test database, empty: the first read starts Auth's feed over in it (D29), and there are no built-in Stations.
   const manage = fakeManage();
   const reads = () => manage.calls.filter((name) => name === "integrationChanges").length;
-  const integrations = createIntegrationStack({ db, manage, idp: null, log: () => {}, authChanges: { pollMs: 20, minGapMs: 5 } });
+  const integrations = createIntegrationStack({ db: { ...db, close: async () => {} }, manage, idp: null, log: () => {}, authChanges: { pollMs: 20, minGapMs: 5 } });
+  t.after(() => integrations.close());
   await integrations.ready();
-  await new Promise((resolve) => setTimeout(resolve, 80));
-  assert.ok(reads() >= 2, "it polls (" + reads() + " reads)");
+  await waitFor(() => reads() >= 2, "it polls", 15000);
   await integrations.close();
   const after = reads();
   integrations.nudge();
@@ -1323,7 +1237,7 @@ test("the built-in Station answers 409 through the routes: built_in, origin_take
 });
 
 // D29: the native Station directory, GET /api/v1/stations (issue 40): a bearer token with integrations:read, keyset pages
-// carrying stale and complete, and the Stations lost within 30 days. The setting on only.
+// carrying stale and complete, and the Stations lost within 30 days.
 const DAY = 86400000;
 const LIST_KEYS = ["access", "builtIn", "createdAt", "id", "integrationsEnabled", "membership", "membershipEndedAt", "name", "origin", "removedAt", "role", "status"];
 const NO_LIMIT = { error: "Choose a limit of 1 to 100.", code: "limit" };
@@ -1336,13 +1250,13 @@ const dateStations = async (integrations, ...ids) => {
 };
 const summary = (body) => body.stations.map((entry) => [entry.id, entry.role, entry.status, entry.membership]);
 
-test("with the setting on, GET /api/v1/stations lists what the account can use, and what it lost in the last 30 days, with the loss stated", async (t) => {
+test("GET /api/v1/stations lists what the account can use, and what it lost in the last 30 days, with the loss stated", async (t) => {
   const clock = { now: Date.now() };
-  const integrations = await stack(t, { delegatedHostWork: true, now: () => clock.now });
+  const integrations = await stack(t, { now: () => clock.now });
   if (!integrations) return;
   const built = integrations.manage.seedBuiltIn({ integrations: true });
   assert.equal(await integrations.service.syncBuiltIn(), true);
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: integrations.service });
   const ada = await signIn(app);
   const bo = await signIn(app);
   const station = async (who, origin) => (await registerStation(app, integrations, who.cookie, origin)).station;
@@ -1405,10 +1319,10 @@ test("with the setting on, GET /api/v1/stations lists what the account can use, 
 });
 
 test("GET /api/v1/stations pages with limit and cursor: complete only on the last page", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true });
+  const integrations = await stack(t);
   if (!integrations) return;
   const built = integrations.manage.seedBuiltIn({ integrations: true });
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: integrations.service });
   const ada = await signIn(app);
   const a = (await registerStation(app, integrations, ada.cookie, "https://a.example")).station;
   const b = (await registerStation(app, integrations, ada.cookie, "https://b.example")).station;
@@ -1445,9 +1359,9 @@ test("GET /api/v1/stations pages with limit and cursor: complete only on the las
 });
 
 test("GET /api/v1/stations refuses a bad limit or cursor with 400 limit or cursor, before Auth", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true });
+  const integrations = await stack(t);
   if (!integrations) return;
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: integrations.service });
   const ada = await signIn(app);
   const bearer = await directoryToken(app, ada.sub);
   const calls = integrations.manage.calls.length;
@@ -1469,10 +1383,10 @@ test("GET /api/v1/stations refuses a bad limit or cursor with 400 limit or curso
 });
 
 test("GET /api/v1/stations is stale, and never complete, when Auth's listing fails with 503", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true });
+  const integrations = await stack(t);
   if (!integrations) return;
   const built = integrations.manage.seedBuiltIn({ integrations: true });
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: integrations.service });
   const ada = await signIn(app);
   const a = (await registerStation(app, integrations, ada.cookie, "https://a.example")).station;
   const bearer = await directoryToken(app, ada.sub);
@@ -1503,9 +1417,9 @@ test("GET /api/v1/stations is stale, and never complete, when Auth's listing fai
 });
 
 test("GET /api/v1/stations needs integrations:read, shares the account's list budget, and is for access tokens", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true });
+  const integrations = await stack(t);
   if (!integrations) return;
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: integrations.service });
   const ada = await signIn(app);
   const calls = integrations.manage.calls.length;
   for (const scope of ["credits", "integrations:approve", "station.read"]) assertScope(await directory(app, await directoryToken(app, ada.sub, scope)), "integrations:read");
@@ -1535,11 +1449,11 @@ test("GET /api/v1/stations needs integrations:read, shares the account's list bu
   assert.equal((await directory(app, await directoryToken(app, ada.sub))).status, 200, "another account is not limited");
 });
 
-test("with the setting on, a token on the unversioned /api/stations gets the versioned-API 404, and the browser's list is as it was", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true });
+test("a token on the unversioned /api/stations gets the versioned-API 404, and the browser's list is as it was", async (t) => {
+  const integrations = await stack(t);
   if (!integrations) return;
   const built = integrations.manage.seedBuiltIn({ integrations: true });
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: integrations.service });
   const ada = await signIn(app);
   const { station } = await registerStation(app, integrations, ada.cookie);
   const token = await call(app.base, "/api/stations", { bearer: await directoryToken(app, ada.sub) });
@@ -1548,17 +1462,17 @@ test("with the setting on, a token on the unversioned /api/stations gets the ver
   const listed = await call(app.base, "/api/stations?limit=1&cursor=nonsense", { cookie: ada.cookie });
   assert.equal(listed.status, 200, "a browser session ignores the directory's parameters");
   const body = await listed.json();
-  assert.deepEqual(Object.keys(body).sort(), ["notices", "stale", "stations"], "with the setting on the list also carries the account's notices (none here)");
+  assert.deepEqual(Object.keys(body).sort(), ["notices", "stale", "stations"], "the list also carries the account's notices (none here)");
   assert.deepEqual(body.notices, []);
   assert.deepEqual(body.stations.map((entry) => [entry.id, entry.role]), [[built.id, "built_in"], [station.id, "owner"]]);
   assert.deepEqual(Object.keys(body.stations[1]).sort(), ["builtIn", "createdAt", "id", "integrationsEnabled", "name", "origin", "ownerAccount", "reportClientId", "role", "status"], "today's view, not the directory's");
 });
 
-test("with the setting on, a cookie with no token on /api/v1/stations gets the browser's list, as on /api/v1/integrations: the directory needs a token", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true });
+test("a cookie with no token on /api/v1/stations gets the browser's list, as on /api/v1/integrations: the directory needs a token", async (t) => {
+  const integrations = await stack(t);
   if (!integrations) return;
   const built = integrations.manage.seedBuiltIn({ integrations: true });
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: integrations.service });
   const ada = await signIn(app);
   const { station } = await registerStation(app, integrations, ada.cookie);
   const cookie = await call(app.base, "/api/v1/stations?limit=1", { cookie: ada.cookie });
@@ -1572,32 +1486,11 @@ test("with the setting on, a cookie with no token on /api/v1/stations gets the b
   assert.equal(token.stations.length, 1);
 });
 
-test("with the setting off, GET /api/v1/stations does not exist and the browser's list is as it was", async (t) => {
+// D29 two-phase removal: the browser's DELETE answers what the service says.
+test("DELETE /api/stations/<id> answers the two-phase removal: removing with completeBy, or removed when nothing was left to pass on", async (t) => {
   const integrations = await stack(t);
   if (!integrations) return;
-  const built = integrations.manage.seedBuiltIn({ integrations: true });
   const app = await start(t, { integrations: integrations.service });
-  const ada = await signIn(app);
-  const { station } = await registerStation(app, integrations, ada.cookie);
-  const calls = integrations.manage.calls.length;
-  const missing = await directory(app, await directoryToken(app, ada.sub));
-  assert.deepEqual([missing.status, (await missing.json()).error], [404, "This API was not found. See https://github.com/Agora-Build/Portal/blob/main/docs/platform.md for the /api/v1 routes."]);
-  assert.equal(integrations.manage.calls.length, calls, "no listing");
-  const unversioned = await call(app.base, "/api/stations", { bearer: await directoryToken(app, ada.sub) });
-  assert.equal(unversioned.status, 403, "a token on the browser's route is refused as it was");
-  assert.match((await unversioned.json()).error, /browser session/);
-  const listed = await call(app.base, "/api/stations?limit=1", { cookie: ada.cookie });
-  assert.equal(listed.status, 200);
-  const body = await listed.json();
-  assert.deepEqual(Object.keys(body).sort(), ["stale", "stations"]);
-  assert.deepEqual(body.stations.map((entry) => [entry.id, entry.role]), [[built.id, "built_in"], [station.id, "owner"]]);
-});
-
-// D29 two-phase removal: the browser's DELETE answers what the service says.
-test("with the setting on, DELETE /api/stations/<id> answers the two-phase removal: removing with completeBy, or removed when nothing was left to pass on", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true });
-  if (!integrations) return;
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
   const owner = await signIn(app);
   const { station } = await registerStation(app, integrations, owner.cookie);
   const mine = await createIntegration(app, owner.cookie, station.id);
@@ -1617,7 +1510,7 @@ test("the stack's built-in sync then completes the removals that are done: a Sta
   const db = await testDatabase(t);
   if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return; }
   const owner = accountId();
-  const manage = fakeManage({ delegated: true });
+  const manage = fakeManage();
   const registered = await manage.registerStation({ origin: "https://one.example", owner, reportKey: {}, actor: owner });
   await manage.beginStationRemoval(registered.id, owner);
   const repository = createRepository(db);
@@ -1628,7 +1521,7 @@ test("the stack's built-in sync then completes the removals that are done: a Sta
   const logs = [];
   const pushes = [];
   const integrations = createIntegrationStack({
-    db: { ...db, close: async () => {} }, manage, idp: null, log: (line) => logs.push(line), delegatedHostWork: true, authChanges: { pollMs: 3600000, minGapMs: 5 },
+    db: { ...db, close: async () => {} }, manage, idp: null, log: (line) => logs.push(line), authChanges: { pollMs: 3600000, minGapMs: 5 },
     pushFetch: { async post(url) { pushes.push(url); return { status: 202 }; } }
   });
   try {
@@ -1662,12 +1555,12 @@ async function seedRemoving(db, manage, hoursAgo) {
 test("a built-in sync that fails completes no removal: Auth is not asked to complete one", async (t) => {
   const db = await testDatabase(t);
   if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return; }
-  const manage = fakeManage({ delegated: true });
+  const manage = fakeManage();
   const { repository, station } = await seedRemoving(db, manage, 27);
   manage.down = true;
   const logs = [];
   const integrations = createIntegrationStack({
-    db: { ...db, close: async () => {} }, manage, idp: null, log: (line) => logs.push(line), delegatedHostWork: true,
+    db: { ...db, close: async () => {} }, manage, idp: null, log: (line) => logs.push(line),
     authChanges: { pollMs: 3600000, minGapMs: 5 }, builtInSyncAfter: { ok: 3600000, failed: 3600000 }
   });
   try {
@@ -1683,10 +1576,10 @@ test("a built-in sync that fails completes no removal: Auth is not asked to comp
 test("the hourly sync completes a removal that has become 26 hours old since the last one", async (t) => {
   const db = await testDatabase(t);
   if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return; }
-  const manage = fakeManage({ delegated: true });
+  const manage = fakeManage();
   const { repository, station } = await seedRemoving(db, manage, 1);
   const integrations = createIntegrationStack({
-    db: { ...db, close: async () => {} }, manage, idp: null, log: () => {}, delegatedHostWork: true,
+    db: { ...db, close: async () => {} }, manage, idp: null, log: () => {},
     authChanges: { pollMs: 3600000, minGapMs: 5 }, builtInSyncAfter: { ok: 20, failed: 3600000 }
   });
   try {
@@ -1703,7 +1596,7 @@ test("the hourly sync completes a removal that has become 26 hours old since the
 test("ready() does not wait for the removals the first sync completes: it is ready while Auth's completion is still held", { timeout: 20000 }, async (t) => {
   const db = await testDatabase(t);
   if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return; }
-  const manage = fakeManage({ delegated: true });
+  const manage = fakeManage();
   const { repository, station } = await seedRemoving(db, manage, 27);
   let release;
   const held = new Promise((resolve) => { release = resolve; });
@@ -1711,7 +1604,7 @@ test("ready() does not wait for the removals the first sync completes: it is rea
   let asked = 0;
   manage.completeStationRemoval = async (...args) => { asked += 1; await held; return complete(...args); };
   const integrations = createIntegrationStack({
-    db: { ...db, close: async () => {} }, manage, idp: null, log: () => {}, delegatedHostWork: true,
+    db: { ...db, close: async () => {} }, manage, idp: null, log: () => {},
     authChanges: { pollMs: 3600000, minGapMs: 5 }
   });
   try {
@@ -1729,10 +1622,10 @@ test("ready() does not wait for the removals the first sync completes: it is rea
 });
 
 // D29: Astation finds an integration pending host revocation in its list and clears it with its native revoke.
-test("with the setting on, GET /api/v1/integrations says pendingHostRevocation and Astation's native revoke clears it", async (t) => {
-  const integrations = await stack(t, { delegatedHostWork: true });
+test("GET /api/v1/integrations says pendingHostRevocation and Astation's native revoke clears it", async (t) => {
+  const integrations = await stack(t);
   if (!integrations) return;
-  const app = await start(t, { integrations: integrations.service, delegatedHostWork: "1" });
+  const app = await start(t, { integrations: integrations.service });
   const owner = await signIn(app);
   const { station } = await registerStation(app, integrations, owner.cookie);
   const mine = await createIntegration(app, owner.cookie, station.id);

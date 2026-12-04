@@ -22,19 +22,18 @@ const R9_SVC = /^[0-9a-f]{64}$/;
 // Control characters, and the bidirectional marks and overrides that could make a name read differently.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
 const STOPPED = ["revoking", "revoked"];
-const REPORT_FIELDS = ["integrationId", "state", "reason"];
-// With the setting on (D29 Phase B) a Station also sends two revocation reports, each with a reportId and its own fields:
-// one per host that applied the revocation, and the final one, with how it ended.
+// A report's fields: integrationId, state and reason, and those of the two revocation reports (D29 Phase B), each with a
+// reportId and its own fields: one per host that applied the revocation, and the final one, with how it ended.
 const APPLIED_FIELDS = ["host", "recordId"];
 const FINAL_FIELDS = ["outcome", "pendingHosts"];
-const DELEGATED_REPORT_FIELDS = [...REPORT_FIELDS, "reportId", ...APPLIED_FIELDS, ...FINAL_FIELDS];
+const REPORT_FIELDS = ["integrationId", "state", "reason", "reportId", ...APPLIED_FIELDS, ...FINAL_FIELDS];
 const OUTCOMES = ["all_applied", "deadline_passed"];
 const PENDING_HOSTS_MAX = 100;
 // The grammar of a reportId and of a host id (the one of Atem's device list), and a record's id: a lowercase UUID v4.
 const ID_GRAMMAR = /^[A-Za-z0-9._:-]{1,128}$/;
 const RECORD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const PRINTABLE_REASON = /^[^\p{Cc}]{1,200}$/u;
-// The built-in Station's two binding reports (D29, the setting on). Each has its own fields, and neither names an integration.
+// The built-in Station's two binding reports (D29). Each has its own fields, and neither names an integration.
 const BINDING_REPORT_FIELDS = {
   binding_changed: ["state", "reportId", "account", "accountId", "genesisHash", "bindingId", "version", "bindingState"],
   binding_attempt: ["state", "reportId", "account", "accountId", "genesisHash", "reason", "attemptedAt"]
@@ -82,12 +81,11 @@ const notFound = () => failure(404, "This Station or integration was not found."
 const ownerOnly = () => failure(403, "Only the Station owner can do this.", "forbidden");
 const unknownStation = () => failure(403, "This Station is not registered.", "station");
 const expiredChallenge = () => failure(400, "This check has expired or was already used. Start again.", "challenge");
-// D29: with the setting on, a revocation says whether to interrupt the tasks running on the owner's hosts.
+// D29: a revocation says whether to interrupt the tasks running on the owner's hosts.
 const interruptRunningRequired = () => failure(400, "Say whether to interrupt running tasks: send interruptRunning as true or false.", "interrupt_running");
 // D29: a removing Station still reads its feed and reports, and is used for nothing else.
 const stationRemoving = () => failure(409, "This Station is being removed.", "station_removing");
-const REPORT_FORM = "Send a report as { integrationId, state, reason }.";
-const DELEGATED_REPORT_FORMS = REPORT_FORM.slice(0, -1) + ', { integrationId, state: "revocation_applied", reportId, host, recordId } or { integrationId, state: "revoked", reportId, outcome, pendingHosts }.';
+const REPORT_FORMS = 'Send a report as { integrationId, state, reason }, { integrationId, state: "revocation_applied", reportId, host, recordId } or { integrationId, state: "revoked", reportId, outcome, pendingHosts }.';
 const IDENTIFIER = "1 to 128 characters of letters, digits, '.', '_', ':' or '-'.";
 const reportIdInvalid = () => failure(400, "Send the reportId as " + IDENTIFIER, "report_id");
 const BINDING_REPORT_FORMS = 'Send a binding report as { state: "binding_changed", reportId, account, accountId, genesisHash, bindingId, version, bindingState } or { state: "binding_attempt", reportId, account, accountId, genesisHash, reason, attemptedAt }.';
@@ -102,7 +100,6 @@ const attemptedAtInvalid = () => failure(400, "Send attemptedAt as an ISO time."
 const builtInOnly = () => failure(403, "Only the built-in Station reports bindings.", "forbidden");
 const bindingNotNewer = () => failure(409, "This binding's version is not newer than the one recorded.", "binding_version");
 // The admin API's refusals (D27). The binding's own fields reuse the binding reports' errors above.
-const adminNotFound = () => failure(404, "This admin route was not found.", "not_found");
 const releaseBodyInvalid = () => failure(400, "Send { " + RELEASE_FIELDS.join(", ") + " }.", "body");
 const adminReasonInvalid = () => failure(400, "Give a reason of 1 to 500 characters on one line.", "reason");
 const releaseKeyInvalid = () => failure(400, "Send the form's key: 3 to 200 letters, digits, ':', '_' or '-', starting with a letter or digit.", "key");
@@ -132,18 +129,18 @@ const ADMIN_PAUSED = "Agora.Build paused this integration. Only Agora.Build can 
 const OWNER_DISABLED = "Agora.Build disabled this integration's owner account. It resumes when the account is enabled again.";
 const adminPaused = () => failure(409, ADMIN_PAUSED, "admin_paused");
 const ownerDisabled = () => failure(409, OWNER_DISABLED, "owner_disabled");
-// Auth's change feed (Auth D26 R25): the kinds of entry and those about an owner's account (its cursor's shape is
-// AUTH_CURSOR, shared with the repository).
-const AUTH_KINDS = ["paused", "resumed", "revoked", "owner_disabled", "owner_enabled"];
+// The kinds of entry in Auth's change feed (Auth D26 R25; its cursor's shape is AUTH_CURSOR, shared with the repository).
+// Those about an owner's account:
 const OWNER_KINDS = ["owner_disabled", "owner_enabled"];
-// With the setting on (D29) Auth's feed also has an admin's later interrupt of a revoked integration's running tasks, an
-// admin's disabling or enabling of an account, and Auth's accounts baseline (written once Auth has corrected every
-// account that differed from its latest entry): the account-level entries name no integration (clientId null) and are
-// for the built-in Stations only. A baseline names no account either (owner null).
+// The account-level entries (D29): an admin's disabling or enabling of an account, and Auth's accounts baseline (written
+// once Auth has corrected every account that differed from its latest entry). They name no integration (clientId null)
+// and are for the built-in Stations only. A baseline names no account either (owner null).
 const ACCOUNT_KINDS = ["account_disabled", "account_enabled"];
 const BASELINE_KIND = "accounts_baseline";
 const ACCOUNT_LEVEL_KINDS = [...ACCOUNT_KINDS, BASELINE_KIND];
-const DELEGATED_AUTH_KINDS = [...AUTH_KINDS, "interrupt_requested", ...ACCOUNT_LEVEL_KINDS];
+// Every kind this Portal follows: an integration's pause, resume and revocation, the owner's account, an admin's later
+// interrupt of a revoked integration's running tasks (D29), and the account-level entries.
+const AUTH_KINDS = ["paused", "resumed", "revoked", ...OWNER_KINDS, "interrupt_requested", ...ACCOUNT_LEVEL_KINDS];
 // A built-in Station's change saying the Portal's view of the accounts is no longer complete (D29): until the next
 // accounts_baseline change, an account missing from its disabled list is unknown. The Portal writes it; Auth never does.
 const INCOMPLETE_KIND = "accounts_incomplete";
@@ -325,7 +322,7 @@ function reportReason(value) {
   return value;
 }
 
-// A binding report (the setting on): the built-in Station's binding_changed or binding_attempt, validated in this order: its
+// A binding report (D29): the built-in Station's binding_changed or binding_attempt, validated in this order: its
 // shape (exactly its form's fields: no integrationId, and none of another report's), the reportId, then the fields as the
 // contract lists them. The reason is a code here, not the free text of today's report reason. `now` is the Portal's clock,
 // for the latest time an attempt may be dated.
@@ -378,25 +375,25 @@ function releaseFieldError({ accountId, genesisHash, bindingId, version }) {
   return null;
 }
 
-// A report's body: only integrationId, state and reason; `error` needs a reason, any other report may carry one. With the
-// setting on (`delegated`, D29 Phase B) a report with a reportId is one of the two revocation reports, validated in this
-// order: its shape (which fields may come together, and with which state), the state, the reportId, then the kind's
-// fields. What comes back is the normalised report, which is also what is kept and compared when the same reportId
-// comes again. The two binding reports (bindingBody) have their own form, and are told apart by their state first.
-function reportBody(body, { delegated = false, now = 0 } = {}) {
-  const forms = () => failure(400, delegated ? DELEGATED_REPORT_FORMS : REPORT_FORM, "report");
-  if (delegated && plainObject(body) && typeof body.state === "string" && Object.hasOwn(BINDING_REPORT_FIELDS, body.state)) return bindingBody(body, now);
-  if (!plainObject(body) || Object.keys(body).some((key) => !(delegated ? DELEGATED_REPORT_FIELDS : REPORT_FIELDS).includes(key))) throw forms();
+// A report's body: integrationId, state and reason; `error` needs a reason, any other report may carry one. A report with
+// a reportId (D29 Phase B) is one of the two revocation reports, validated in this order: its shape (which fields may come
+// together, and with which state), the state, the reportId, then the kind's fields. What comes back is the normalised
+// report, which is also what is kept and compared when the same reportId comes again. The two binding reports
+// (bindingBody) have their own form, and are told apart by their state first.
+function reportBody(body, { now = 0 } = {}) {
+  const forms = () => failure(400, REPORT_FORMS, "report");
+  if (plainObject(body) && typeof body.state === "string" && Object.hasOwn(BINDING_REPORT_FIELDS, body.state)) return bindingBody(body, now);
+  if (!plainObject(body) || Object.keys(body).some((key) => !REPORT_FIELDS.includes(key))) throw forms();
   const { integrationId, state, reason, reportId } = body;
   const given = (names) => names.some((name) => body[name] !== undefined);
-  // The new fields come with a reportId, never with a reason, and never from both kinds at once.
-  if (delegated && (reportId === undefined ? given([...APPLIED_FIELDS, ...FINAL_FIELDS]) : reason !== undefined || (given(APPLIED_FIELDS) && given(FINAL_FIELDS)))) throw forms();
-  const states = delegated ? [...REPORT_STATES, "revocation_applied"] : REPORT_STATES;
+  // The revocation reports' fields come with a reportId, never with a reason, and never from both kinds at once.
+  if (reportId === undefined ? given([...APPLIED_FIELDS, ...FINAL_FIELDS]) : reason !== undefined || (given(APPLIED_FIELDS) && given(FINAL_FIELDS))) throw forms();
+  const states = [...REPORT_STATES, "revocation_applied"];
   if (state !== "error" && !states.includes(state)) throw failure(400, "Report a state of " + [...states, "error"].join(", ") + ".", "state");
   // The state is known, so the fields must fit it (the early check above caught what no state allows): a per-host report
   // carries no final's fields, a final no per-host fields, and any other report no reportId.
-  if (delegated && (state === "revocation_applied" ? given(FINAL_FIELDS) : state === "revoked" ? given(APPLIED_FIELDS) : reportId !== undefined)) throw forms();
-  if (!delegated || (reportId === undefined && state !== "revocation_applied")) {
+  if (state === "revocation_applied" ? given(FINAL_FIELDS) : state === "revoked" ? given(APPLIED_FIELDS) : reportId !== undefined) throw forms();
+  if (reportId === undefined && state !== "revocation_applied") {
     if (state === "error" || reason !== undefined) reportReason(reason);
     return { integrationId, state, reason: reason ?? null };
   }
@@ -427,13 +424,12 @@ function feedCursor(value) {
 }
 
 // What a Station needs to act on an integration; the state is the effective one, so it may be "expired". ownerAccount
-// lets the Station bind an integration to its owner before approval, when the integration itself has no token yet. With
-// the setting on (`delegated`, D29, Portal #41) a stopped one also says whether its revocation interrupts running tasks
-// and when it was first revoked (null if that was before revokedAt was recorded), and any other says whether it is held:
-// paused, or its owner's account disabled, whatever its expiry, which is what the Station's hold and release follow.
-function feedIntegration(row, at, delegated = false) {
+// lets the Station bind an integration to its owner before approval, when the integration itself has no token yet. A
+// stopped one also says (D29, Portal #41) whether its revocation interrupts running tasks and when it was first revoked
+// (null if that was before revokedAt was recorded), and any other says whether it is held: paused, or its owner's account
+// disabled, whatever its expiry, which is what the Station's hold and release follow.
+function feedIntegration(row, at) {
   const entry = { ownerAccount: row.ownerAccount, state: effectiveState(row, at), scopes: row.scopes, r9Svc: row.r9Svc, expiresAt: row.expiresAt, quotaPerSecond: row.quotaPerSecond };
-  if (!delegated) return entry;
   if (STOPPED.includes(row.state)) return { ...entry, interruptRunning: row.interruptRunning, revokedAt: row.revokedAt };
   return { ...entry, held: row.state === "paused" || row.ownerDisabledAt != null };
 }
@@ -454,10 +450,10 @@ function authTime(value) {
 }
 
 // Whether an entry of Auth's change feed is one this Portal follows: a kind it knows, a cursor and a time as Auth writes
-// them, and the subject the kind has. An integration's entry names its integration (clientId); an account entry (the
-// setting on, D29) names no integration (clientId null) and an account (owner), and the accounts baseline names neither.
-function changeEntry(entry, delegated) {
-  if (!plainObject(entry) || !(delegated ? DELEGATED_AUTH_KINDS : AUTH_KINDS).includes(entry.kind)) return false;
+// them, and the subject the kind has. An integration's entry names its integration (clientId); an account entry (D29)
+// names no integration (clientId null) and an account (owner), and the accounts baseline names neither.
+function changeEntry(entry) {
+  if (!plainObject(entry) || !AUTH_KINDS.includes(entry.kind)) return false;
   if (typeof entry.cursor !== "string" || !AUTH_CURSOR.test(entry.cursor) || !authTime(entry.at)) return false;
   if (entry.kind === BASELINE_KIND) return entry.clientId === null && entry.owner === null;
   if (ACCOUNT_KINDS.includes(entry.kind)) return entry.clientId === null && typeof entry.owner === "string" && ACCOUNT_ID.test(entry.owner);
@@ -472,13 +468,13 @@ function changeEntry(entry, delegated) {
 // integration as it was. The flag holds the time of the latest disable, written again by every disable, so a flag
 // the Portal saw before an owner's call (byActor) is told apart from one that came after it.
 //
-// With the setting on (`delegated`, D29) a revocation that says it interrupts running tasks sets the row's choice, on a
-// stopped row too (the owner revoked first): it only ever goes from false to true. An admin's later interrupt sets it
-// too, whatever the row's state: Auth writes one only for a revoked integration.
-function authEffect(row, entry, { delegated = false } = {}) {
+// A revocation that says it interrupts running tasks (D29) sets the row's choice, on a stopped row too (the owner revoked
+// first): it only ever goes from false to true. An admin's later interrupt sets it too, whatever the row's state: Auth
+// writes one only for a revoked integration.
+function authEffect(row, entry) {
   const stopped = STOPPED.includes(row.state);
-  const interrupt = delegated && !row.interruptRunning ? { interruptRunning: true } : {};
-  if (delegated && entry.kind === "interrupt_requested") return { kind: "integration_interrupt_requested", fields: interrupt };
+  const interrupt = !row.interruptRunning ? { interruptRunning: true } : {};
+  if (entry.kind === "interrupt_requested") return { kind: "integration_interrupt_requested", fields: interrupt };
   if (entry.kind === "revoked") {
     // A live row's revocation is dated as Auth dated it.
     const revoke = stopped ? {} : { ...step(row, "revoke", 0), pausedBy: null, revokedAt: entry.at };
@@ -495,12 +491,10 @@ function authEffect(row, entry, { delegated = false } = {}) {
   return { kind: "integration_owner_enabled", fields: row.ownerDisabledAt ? { ownerDisabledAt: null } : {} };
 }
 
-// authChanged() asks the stack to read Auth's change feed soon (a resume answered 409 admin_paused). delegatedHostWork
-// (DELEGATED_HOST_WORK=1, D29) is off by default: off is today's behaviour.
+// authChanged() asks the stack to read Auth's change feed soon (a resume answered 409 admin_paused).
 export function createIntegrationService({
   repository, db, manage, stationFetch, exchange, now = Date.now, log = () => {}, ids = randomUUID,
-  challengeValue = () => randomBytes(32).toString("base64url"), pushFetch = createStationFetch({ timeoutMs: 3000 }), notify, authChanged = () => {},
-  delegatedHostWork = false
+  challengeValue = () => randomBytes(32).toString("base64url"), pushFetch = createStationFetch({ timeoutMs: 3000 }), notify, authChanged = () => {}
 }) {
   // The Station's checkpoint (D29), all read in one repeatable read, read-only transaction, so it is one snapshot: the
   // newest event id is the cursor, and everything else is the state those events (and no later one) left. A writer that
@@ -523,7 +517,7 @@ export function createIntegrationService({
     const at = now();
     const checkpoint = {
       at: new Date(at).toISOString(),
-      integrations: snapshot.rows.map((row) => ({ id: row.id, ...feedIntegration(row, at, true) }))
+      integrations: snapshot.rows.map((row) => ({ id: row.id, ...feedIntegration(row, at) }))
     };
     if (station.builtIn) {
       checkpoint.accounts = { complete: snapshot.complete, disabled: snapshot.disabled };
@@ -554,12 +548,12 @@ export function createIntegrationService({
     return run;
   }
 
-  // Refuses at the plan limit, counting the account's live integrations on a built-in Station. With the setting on
-  // (D29 Phase B) a revoking one isn't live: Auth has revoked it already, and it may wait a day or more for its
-  // Station's final report. Call it inside oneAtATime for that account and Station.
+  // Refuses at the plan limit, counting the account's live integrations on a built-in Station. A revoking one isn't live
+  // (D29 Phase B): Auth has revoked it already, and it may wait a day or more for its Station's final report. Call it
+  // inside oneAtATime for that account and Station.
   async function underPlanLimit(accountId, stationId, plan) {
     const limit = builtInIntegrationLimit(plan);
-    if (limit !== null && await repository.countLiveIntegrations(stationId, accountId, now(), undefined, { revokingHoldsPlace: !delegatedHostWork }) >= limit) {
+    if (limit !== null && await repository.countLiveIntegrations(stationId, accountId, now(), undefined, { revokingHoldsPlace: false }) >= limit) {
       throw failure(403, "Your plan allows " + limit + " integrations on the built-in Station. Revoke one, upgrade, or use your own Station.", "plan_limit", { limit });
     }
   }
@@ -658,7 +652,7 @@ export function createIntegrationService({
 
   // Revokes, inside the caller's transaction, each integration `pick` selects on the Station; already revoking or
   // revoked ones are left as they are. `direct` sets revoked at once (Auth has already removed the Station). An
-  // indirect revocation never interrupts running tasks (delegated, D29). Returns how many it revoked.
+  // indirect revocation never interrupts running tasks (D29). Returns how many it revoked.
   async function revokeOn(client, stationId, pick, { actor, reason, direct = false }) {
     const at = now();
     let revoked = 0;
@@ -669,7 +663,7 @@ export function createIntegrationService({
       // A revoked integration is no longer paused by anyone.
       const next = { ...(direct ? { state: "revoked", resumeState: null } : transition(row, "revoke", at)), pausedBy: null, revokedAt: at };
       await repository.updateIntegration(row.id, next, client);
-      await repository.appendEvent({ stationId, integrationId: row.id, accountId: row.ownerAccount, actor, kind: "integration_revoked", state: next.state, reason, ...(delegatedHostWork ? { details: { interruptRunning: false } } : {}) }, client);
+      await repository.appendEvent({ stationId, integrationId: row.id, accountId: row.ownerAccount, actor, kind: "integration_revoked", state: next.state, reason, details: { interruptRunning: false } }, client);
       revoked += 1;
     }
     return revoked;
@@ -686,7 +680,7 @@ export function createIntegrationService({
   }
 
   // Inside the caller's transaction, under the event lock, removes a Station Auth has removed behind the Portal's back
-  // (reconcile, retireStale), deciding on the row as it is now, whatever the setting. One the Portal has removing (D29) is
+  // (reconcile, retireStale), deciding on the row as it is now. One the Portal has removing (D29) is
   // completed as its removal would be (completeOn, `auth_removed`): a removal begun keeps its flags and its event. An active
   // one is gone without the two phases: its integrations are revoked at once (revokeGone). Returns null when the Portal has
   // it removed already, else { completed, flagged }: whether it completed a removal, and how many integrations that flagged.
@@ -700,11 +694,9 @@ export function createIntegrationService({
     return { completed: false, flagged: 0 };
   }
 
-  // The revocations of an active Station Auth has removed behind the Portal's back: at once, and with the setting on (D29)
-  // flagged where a host may hold them, since the Station never passed them on (abandonOn).
-  const revokeGone = (client, stationId) => (delegatedHostWork
-    ? abandonOn(client, stationId, { actor: SYSTEM, reason: "reconciled" })
-    : revokeOn(client, stationId, () => true, { actor: SYSTEM, reason: "reconciled", direct: true }));
+  // The revocations of an active Station Auth has removed behind the Portal's back: at once, and flagged where a host may
+  // hold them (D29), since the Station never passed them on (abandonOn).
+  const revokeGone = (client, stationId) => abandonOn(client, stationId, { actor: SYSTEM, reason: "reconciled" });
 
   function retired(stationId) {
     if (!stationId) return;
@@ -758,10 +750,9 @@ export function createIntegrationService({
   }
 
   // Auth's part of completing a two-phase removal (D29): complete-removal removes the Station and revokes its report client
-  // (204, again for one already removed). An Auth without the route (404: its setting turned off while the Station was
-  // removing) gets its one-step DELETE instead, named as the owner who began the removal, which removes a removing Station
-  // too; a 404 to that as well means Auth has the Station no more. Any other refusal is logged and leaves it removing, for
-  // the next check. Returns whether Auth has it removed.
+  // (204, again for one already removed). A 404 to it gets Auth's one-step DELETE instead, named as the owner who began the
+  // removal, which removes a removing Station too; a 404 to that as well means Auth has the Station no more. Any other
+  // refusal is logged and leaves it removing, for the next check. Returns whether Auth has it removed.
   async function completedAtAuth(station) {
     for (const call of [() => manage.completeStationRemoval(station.id, SYSTEM), () => manage.removeStation(station.id, station.ownerAccount)]) {
       try {
@@ -830,9 +821,9 @@ export function createIntegrationService({
   }
 
   // Auth lists a Station as removing that the Portal has active (D29): Auth began its removal, but the Portal's part was
-  // lost (the owner's request failed after Auth answered), or the Portal has just reconciled the Station from Auth. With
-  // the setting on, the Portal begins its part now, as the system, pushes the Station and completes the removal at once
-  // if nothing is left to pass on.
+  // lost (the owner's request failed after Auth answered), or the Portal has just reconciled the Station from Auth. The
+  // Portal begins its part now, as the system, pushes the Station and completes the removal at once if nothing is left to
+  // pass on.
   async function followRemoving(stationId) {
     const station = await repository.station(stationId);
     if (station?.status !== "active" || station.builtIn) return;
@@ -859,8 +850,8 @@ export function createIntegrationService({
     return answer;
   }
 
-  // The one-step removal of a Portal with the setting on whose Auth has no two-phase removal (D29; 404: its setting off, or
-  // an older Auth): Auth's DELETE removes the Station and revokes its report client at once, so it can pass nothing on.
+  // The one-step removal, when Auth answers the begin of a two-phase removal (D29) 404: Auth's DELETE removes the Station
+  // and revokes its report client at once, so it can pass nothing on.
   // In one transaction the Station is removed and every integration on it revoked, each with an R9 service flagged
   // (abandonOn); the Station is pushed once, as today. A 404 to the DELETE means Auth has removed it already (an earlier
   // try whose Portal part failed), so a retry converges; a Station the Portal has removed meanwhile (another path) gets
@@ -880,7 +871,7 @@ export function createIntegrationService({
       return count;
     });
     if (flagged === null) return { removed: true };
-    log("Station removed in one step: Auth has no two-phase removal; " + integrationsCount(flagged) + " pending host revocation.");
+    log("Station removed in one step: Auth answered the begin 404; " + integrationsCount(flagged) + " pending host revocation.");
     changed(station.id);
     return { removed: true };
   }
@@ -1000,7 +991,7 @@ export function createIntegrationService({
           changed(entry.id);
         }
       }
-      if (delegatedHostWork && entry.status === "removing") await followRemoving(entry.id);
+      if (entry.status === "removing") await followRemoving(entry.id);
       if (entry.owner !== accountId && !(await repository.currentMembers(entry.id)).some((member) => member.accountId === accountId)) {
         const added = await appending(async (client) => {
           if (!(await repository.addMember(entry.id, accountId, "system", now(), client))) return false;
@@ -1053,23 +1044,24 @@ export function createIntegrationService({
     if (await repository.setBuiltInAdmins(entry.id, admins)) log("Built-in Station admins followed from Auth: " + admins.length + (admins.length === 1 ? " admin." : " admins."));
   }
 
-  // How the Portal follows Auth's accounts (D29, the setting on). It is in one of three modes, kept with its place in
+  // How the Portal follows Auth's accounts (D29). It is in one of three modes, kept with its place in
   // Auth's feed (repository.accountSync):
   // * rebuilding: from the feed's first entry, into tables of its own (a first start, a reset, or Auth restored). The
   //   live table and the built-in Stations are left alone; at the end of the feed the rebuild is adopted, and the
   //   Stations hear only how it differs from the live table (accountsCaughtUp).
   // * live: each entry as it comes, in Auth's order, to the live table and, a disable or enable, to every active built-in
   //   Station.
-  // * waiting: an account-level entry was skipped (the setting off, or one it can't apply), so what it applied since could
-  //   not be trusted to be all of Auth's feed. Nothing more is applied until the feed is read again from the start.
+  // * waiting: an account-level entry was skipped (one it can't apply), so what it applied since could not be trusted to
+  //   be all of Auth's feed. Nothing more is applied until the feed is read again from the start.
   // Every start-over raises an epoch. A read pass hands the service the epoch it began in, and an account-level entry or
   // the end of a read from an earlier epoch is refused under the event lock before it does anything (stale_pass), so a
   // pass in flight when another replica started over never applies anything to the new epoch's rebuild.
   //
   // The view is complete (account_baseline.complete, the checkpoint's accounts.complete) only while live, from a
-  // baseline applied in order on. Each time it stops being complete with the setting on, every active built-in Station
-  // gets one accounts_incomplete change; when it stopped with the setting off, the Stations are owed it, and get it the
-  // next time the Portal runs with the setting on.
+  // baseline applied in order on. Each time it stops being complete, every active built-in Station gets one
+  // accounts_incomplete change. The Stations may also be owed one (accounts_incomplete_owed): a Portal that ran with
+  // delegated host work off recorded the debt instead of telling them, and the next move to incomplete, or the end of a
+  // read while waiting, pays it.
 
   // Read passes the waiting line was logged for, and when this process last logged it. A pass that skips an account-level
   // entry says it once (sayWaiting); the end of a read that skipped none says it at most once an hour (stillWaiting), so a
@@ -1101,7 +1093,7 @@ export function createIntegrationService({
     }
   }
 
-  // The view stops being complete (a start-over, or a move to waiting, with the setting on): the mark is cleared and, if
+  // The view stops being complete (a start-over, or a move to waiting): the mark is cleared and, if
   // the Stations were told it was complete (it was, or they are owed the news), each active built-in Station gets one
   // accounts_incomplete change. Returns null when nobody was told, and otherwise { mode, stations } for toldIncomplete
   // once the transaction has committed.
@@ -1121,7 +1113,7 @@ export function createIntegrationService({
     for (const station of told.stations) changed(station.id);
   }
 
-  // An account-level entry of Auth's change feed (D29, the setting on): an admin disabled or enabled an account, or Auth
+  // An account-level entry of Auth's change feed (D29): an admin disabled or enabled an account, or Auth
   // wrote its accounts baseline, applied in one transaction as the mode says. Live, the entry is marked applied (once,
   // whatever is read again) and the account's availability written, or the baseline recorded; a disable or enable is
   // recorded as an event on each active built-in Station, so a Station learns of each change (and a cursor-0 read lists
@@ -1169,15 +1161,10 @@ export function createIntegrationService({
     return "applied";
   }
 
-  // The Portal skipped an account-level entry: its setting is off, or (on) the entry is malformed or a person's own,
-  // which Auth never writes. It moves to waiting, in one transaction: nothing is forgotten, nothing else changes, and the
-  // view is no longer complete. With the setting on that is after the fence, and each active built-in Station is told
-  // now (becameIncomplete); with it off nothing is written to a Station, so they are owed the news instead.
+  // The Portal skipped an account-level entry: it is malformed or a person's own, which Auth never writes. It moves to
+  // waiting, in one transaction after the fence: nothing is forgotten, nothing else changes, the view is no longer
+  // complete, and each active built-in Station is told now (becameIncomplete).
   async function accountsWait(pass) {
-    if (!delegatedHostWork) {
-      await appending((client) => waitUnheard(client));
-      return;
-    }
     const told = await appending(async (client) => {
       const sync = await repository.accountSync(client);
       fenced(sync, pass);
@@ -1186,13 +1173,6 @@ export function createIntegrationService({
     });
     toldIncomplete(told);
     sayWaiting(pass);
-  }
-
-  // The setting-off move to waiting: the mark is cleared and, if the Stations were told the view was complete, they are
-  // owed the news, since nothing is written to a Station with the setting off.
-  async function waitUnheard(client) {
-    await repository.setAccountsMode("waiting", client);
-    if (await repository.markBaselineIncomplete(client)) await repository.setAccountsIncompleteOwed(true, client);
   }
 
   // Shown as paused while its own state is not: its owner's account is disabled.
@@ -1205,8 +1185,8 @@ export function createIntegrationService({
     return { appliedHosts: hosts.size, outcome: row.revocationOutcome, unconfirmedHosts: pending ? pending.filter((host) => !hosts.has(host)).length : null };
   }
 
-  // The hosts recorded for a stopped integration's revocation, read only when a view shows them (the setting on).
-  const revocationHostsOf = (row) => (delegatedHostWork && STOPPED.includes(row.state) ? repository.revocationHosts(row.id) : undefined);
+  // The hosts recorded for a stopped integration's revocation, read only when a view shows them.
+  const revocationHostsOf = (row) => (STOPPED.includes(row.state) ? repository.revocationHosts(row.id) : undefined);
 
   // `hosts` (revocationHostsOf) is for a view that shows the revocation's counts; a Station's own answer and a new
   // integration are given none.
@@ -1219,9 +1199,9 @@ export function createIntegrationService({
       state, pausedFrom: state === "paused" && row.state !== "paused" ? row.state : row.resumeState, pausedBy: pausedByOf(row, state), r9Svc: row.r9Svc, quotaPerSecond: row.quotaPerSecond,
       expiresAt: row.expiresAt, approvedAt: row.approvedAt, lastError: row.lastError, createdAt: row.createdAt, role
     };
-    // When it was revoked and whether that interrupts running tasks (delegated, D29), and, for one whose Station has been
-    // removed, that: the Station never reads its feed again, so an interrupt could reach no host and none is offered.
-    if (delegatedHostWork && STOPPED.includes(state)) {
+    // When it was revoked and whether that interrupts running tasks (D29), and, for one whose Station has been removed,
+    // that: the Station never reads its feed again, so an interrupt could reach no host and none is offered.
+    if (STOPPED.includes(state)) {
       Object.assign(view, { revokedAt: row.revokedAt, interruptRunning: row.interruptRunning });
       if (station?.status === "removed") view.stationRemoved = true;
       // Its Station couldn't confirm the revocation on every host (D29): Astation offers the owner a native revoke.
@@ -1267,7 +1247,7 @@ export function createIntegrationService({
   }
 
   // The answer to an accepted report: the integration as its Station sees it. As in its feed, the Station is not told who
-  // paused an integration, nor (the setting on, D29) when it was revoked or the counts of its revocation (the Station
+  // paused an integration, nor (D29) when it was revoked or the counts of its revocation (the Station
   // sent those), nor whether that interrupts running tasks: the feed says the latter, and the answer stays as it is today.
   function reportAnswer(row, station) {
     const { role, pausedBy, revokedAt, interruptRunning, stationRemoved, revocation, pendingHostRevocation, ...view } = integrationView(row, null, station);
@@ -1303,7 +1283,7 @@ export function createIntegrationService({
     return { accountId: report.accountId, genesisHash: report.genesisHash, bindingId: report.bindingId, version: report.version, bindingState: report.bindingState };
   }
 
-  // A report with a reportId (the setting on, D29 Phase B): `revocation_applied` for one host, or the final `revoked` with
+  // A report with a reportId (D29 Phase B): `revocation_applied` for one host, or the final `revoked` with
   // how the revocation ended; and, from the built-in Station only (403 before anything is recorded), a binding report
   // (recordBinding), which names no integration. Ids are per Station and kept forever with the report and its answer: the
   // same id with the same body answers what was recorded and changes nothing, with another body it is refused. All of it
@@ -1411,18 +1391,16 @@ export function createIntegrationService({
 
   // pause and revoke: the integration's owner or its Station's owner; anyone else is told nothing about it. A pause
   // records who paused it as Auth answers (an admin's pause already there stays the admin's: Auth never lowers it), or
-  // by role from an Auth without the admin pause lock. A revocation clears it, and is dated (revokedAt) whatever the
-  // setting. With the setting on a revocation must say whether to interrupt the tasks running on the owner's hosts
-  // (D29): that is checked first, so a malformed call is refused the same for everyone. The row and the event keep the
-  // choice either way, but Auth is sent it only when it is true: an unticked revoke is then exactly today's call, and
-  // survives an Auth whose own setting is still off (which refuses the field), while Auth records a missing one as
-  // false. `details` is added to the event's; `mineOnly` refuses the Station's owner (404), as approval does. A revoke
-  // of an integration that is already stopped changes nothing, except that a true (the setting on) adds the interrupt
-  // as Interrupt does (addInterrupt: Auth is not asked), so a mirror of "revoke and interrupt" converges after another
-  // revocation came first: before this call reached Auth, or while it was there (the commit finds the row stopped).
-  // A false never undoes a true.
+  // by role from an Auth without the admin pause lock. A revocation clears it, and is dated (revokedAt). A revocation
+  // must say whether to interrupt the tasks running on the owner's hosts (D29): that is checked first, so a malformed call
+  // is refused the same for everyone. The row and the event keep the choice either way, but Auth is sent it only when it
+  // is true: an unticked revoke is then exactly the call without the choice, which Auth records as false. `details` is
+  // added to the event's; `mineOnly` refuses the Station's owner (404), as approval does. A revoke of an integration that
+  // is already stopped changes nothing, except that a true adds the interrupt as Interrupt does (addInterrupt: Auth is not
+  // asked), so a mirror of "revoke and interrupt" converges after another revocation came first: before this call reached
+  // Auth, or while it was there (the commit finds the row stopped). A false never undoes a true.
   async function stop(accountId, id, event, { interruptRunning, details, mineOnly = false, clearsPending = false } = {}) {
-    const choice = delegatedHostWork && event === "revoke";
+    const choice = event === "revoke";
     if (choice && typeof interruptRunning !== "boolean") throw interruptRunningRequired();
     const { row, role } = await visible(accountId, id);
     if (mineOnly && role !== "owner") throw notFound();
@@ -1598,9 +1576,9 @@ export function createIntegrationService({
       return stationView(await repository.station(registered.id), "owner");
     },
 
-    // The browser's list. With the setting on it also carries the account's notices (D29): the binding attempts the
-    // built-in Station refused for it in the last 30 days, the 50 newest, newest first. Each names the R9 account, in its
-    // own id, and nothing of the other Agora.Build account the attempt came from or went to.
+    // The browser's list. It also carries the account's notices (D29): the binding attempts the built-in Station refused
+    // for it in the last 30 days, the 50 newest, newest first. Each names the R9 account, in its own id, and nothing of the
+    // other Agora.Build account the attempt came from or went to.
     async stations(accountId) {
       const fresh = await reconcileWithAuth(accountId);
       const stations = [];
@@ -1609,19 +1587,17 @@ export function createIntegrationService({
         if (station.status === "removing") view.removalProgress = await removalProgress(station, accountId);
         stations.push(view);
       }
-      if (!delegatedHostWork) return { stations, stale: !fresh };
       const attempts = await repository.bindingAttemptsFor(accountId, now() - ATTEMPTS_SHOWN_FOR, undefined, { limit: NOTICES_SHOWN });
       const notices = attempts.map(({ r9AccountId, genesisHash, reason, attemptedAt }) => ({ kind: "binding_attempt", accountId: r9AccountId, genesisHash, reason, attemptedAt }));
       return { stations, stale: !fresh, notices };
     },
 
-    // The Station directory for Astation (D29, the setting on; GET /api/v1/stations): a page of the Stations the account
-    // can use now and those it lost in the last 30 days, built-in first, then by creation and id. The limit and the cursor
-    // are checked before Auth is asked. The list is reconciled with Auth as the browser's is; when Auth is unreachable
+    // The Station directory for Astation (D29; GET /api/v1/stations): a page of the Stations the account can use now and
+    // those it lost in the last 30 days, built-in first, then by creation and id. The limit and the cursor are checked
+    // before Auth is asked. The list is reconciled with Auth as the browser's is; when Auth is unreachable
     // (503) it is the Portal's last copy and `stale`. `complete` is true only on the last page of a list that is not stale:
     // anything else must not be taken to mean a Station is gone.
     async directory(accountId, { cursor, limit } = {}) {
-      if (!delegatedHostWork) throw notFound();
       const size = directoryLimit(limit);
       const after = directoryCursor(cursor);
       const fresh = await reconcileWithAuth(accountId);
@@ -1667,34 +1643,23 @@ export function createIntegrationService({
       if (wrote) changed(stationId);
     },
 
-    // The owner removes a custom Station. With the setting on (D29) that is a two-phase removal: Auth begins it (the Station
-    // removing, its integrations revoked, its report client kept), the Portal follows (beginRemovalHere) and pushes the
-    // Station, which passes the revocations to its hosts and reports; the removal completes once every integration on it
-    // is revoked (at once when none was left to pass on) or 26 hours later. The answer is removalAnswer's. An Auth without
-    // the route (404) gets today's one-step removal, with every integration revoked at once and flagged where a host may
-    // hold it (removeInOneStep). A Station the Portal already has removing answers as it is, asking Auth nothing, whatever
-    // the setting (an operator may turn it off while a removal runs, and Auth's DELETE would revoke the Station's report
-    // client with its revocations unpassed); a repeat also retries a completion that failed. With the setting off:
-    // today's one-step removal, { removed: true }.
+    // The owner removes a custom Station, in a two-phase removal (D29): Auth begins it (the Station removing, its
+    // integrations revoked, its report client kept), the Portal follows (beginRemovalHere) and pushes the Station, which
+    // passes the revocations to its hosts and reports; the removal completes once every integration on it is revoked (at
+    // once when none was left to pass on) or 26 hours later. The answer is removalAnswer's. A begin Auth answers 404 gets
+    // the one-step removal, with every integration revoked at once and flagged where a host may hold it
+    // (removeInOneStep). A Station the Portal already has removing answers as it is, asking Auth nothing (Auth's DELETE
+    // would revoke the Station's report client with its revocations unpassed); a repeat also retries a completion that
+    // failed.
     async removeStation(accountId, stationId) {
       const station = await ownStation(accountId, stationId);
       if (station.status === "removing") {
         await tryComplete(stationId);
         return removalAnswer(await repository.station(stationId));
       }
-      if (!delegatedHostWork) {
-        await byActor(accountId, () => manage.removeStation(stationId, accountId));
-        await appending(async (client) => {
-          await repository.markStationRemoved(stationId, now(), client);
-          await revokeOn(client, stationId, () => true, { actor: accountId, reason: "station_removed" });
-          await repository.appendEvent({ stationId, accountId: station.ownerAccount, actor: accountId, kind: "station_removed" }, client);
-        });
-        changed(stationId);
-        return { removed: true };
-      }
-      // An Auth without the route answers 404 before it looks at the actor, so that answer proves nothing about the owner
-      // (byActor would clear their owner-disabled flags): it is taken outside byActor. The one-step DELETE checks the actor
-      // before its 404, so removeInOneStep's own 404 stays inside.
+      // A begin's 404 may come before Auth looks at the actor, so that answer proves nothing about the owner (byActor would
+      // clear their owner-disabled flags): it is taken outside byActor. The one-step DELETE checks the actor before its
+      // 404, so removeInOneStep's own 404 stays inside.
       let begun;
       try {
         begun = await byActor(accountId, () => manage.beginStationRemoval(stationId, accountId));
@@ -1778,20 +1743,18 @@ export function createIntegrationService({
     },
 
     pause: (accountId, id) => stop(accountId, id, "pause"),
-    // `interruptRunning` is read only with the setting on, where it is required (D29).
+    // `interruptRunning` is required (D29).
     revoke: (accountId, id, { interruptRunning } = {}) => stop(accountId, id, "revoke", { interruptRunning }),
 
-    // Astation's revoke, for the owner's own integrations only, as approve is (the setting on only): recorded with the
-    // app as the client. On an integration pending host revocation it clears the flag (clearPending).
+    // Astation's revoke (D29), for the owner's own integrations only, as approve is: recorded with the app as the client.
+    // On an integration pending host revocation it clears the flag (clearPending).
     async revokeNative(accountId, id, { interruptRunning, clientId } = {}) {
-      if (!delegatedHostWork) throw notFound();
       return stop(accountId, id, "revoke", { interruptRunning, mineOnly: true, clearsPending: true, details: { clientId } });
     },
 
     // Interrupt running tasks (D29): within 24 hours of the revocation, the owner or the custom Station's owner adds the
-    // interrupt they didn't ask for at first (addInterrupt, which a revoke that asks for it uses too). The setting on only.
+    // interrupt they didn't ask for at first (addInterrupt, which a revoke that asks for it uses too).
     async interrupt(accountId, id) {
-      if (!delegatedHostWork) throw notFound();
       const { row, role } = await visible(accountId, id);
       return addInterrupt(accountId, row, role);
     },
@@ -1873,11 +1836,11 @@ export function createIntegrationService({
 
     // An authenticated Station's report about one of its integrations. Only these reports move an integration into
     // waiting_for_host, ready or revoked (Portal never sets ready itself); `error` records lastError and keeps the state.
-    // With the setting on, a report with a reportId is one of the two revocation reports or one of the two binding reports
-    // (identifiedReport).
+    // A report with a reportId is one of the two revocation reports or one of the two binding reports (D29,
+    // identifiedReport).
     async report(clientId, body) {
       const station = await reportingStation(clientId);
-      const parsed = reportBody(body, { delegated: delegatedHostWork, now: now() });
+      const parsed = reportBody(body, { now: now() });
       if (parsed.reportId !== undefined) return completingAfter(station, parsed, await identifiedReport(station, parsed));
       const { integrationId, state, reason } = parsed;
       const row = typeof integrationId === "string" && integrationId ? await repository.integration(integrationId) : null;
@@ -1904,7 +1867,7 @@ export function createIntegrationService({
       return completingAfter(station, parsed, reportAnswer(updated, station));
     },
 
-    // An Agora.Build admin releases a built-in Station's binding of an R9 account (D27 slice 1, the setting on): the admin
+    // An Agora.Build admin releases a built-in Station's binding of an R9 account (D27 slice 1): the admin
     // API's POST /bindings/release, with the token's sub as `actor`. The request's own fields (its shape, the reason and the
     // key) are checked first and write nothing. The rest is read once without a lock: a repeat (the same key and body, or a
     // pending release of this exact binding) answers 200 with that release and writes nothing. Otherwise the action is
@@ -1914,7 +1877,6 @@ export function createIntegrationService({
     // the Station is pushed after the commit. A repeat found only then (identical requests at the same moment) answers 200
     // too, its action done with repeated: true. Returns { status: 201 | 200, release }.
     async releaseBinding(actor, body) {
-      if (!delegatedHostWork) throw adminNotFound();
       const request = releaseRequest(body);
       const hash = createHash("sha256").update(canonical(request)).digest("hex");
       const first = await releaseVerdict(actor, request, hash);
@@ -1963,13 +1925,12 @@ export function createIntegrationService({
       return { status: 201, release: done.created };
     },
 
-    // The admin site's "R9 bindings" page (D27, the setting on): the active built-in Stations' recorded bindings of one
+    // The admin site's "R9 bindings" page (D27): the active built-in Stations' recorded bindings of one
     // Agora.Build account (`account`) or one R9 account (`accountId`), exactly one of them (else 400 query), each with its
     // owner's state and its ten newest releases, newest first, all read in one snapshot. accountState is disabled while
     // the account is listed disabled, enabled while the Portal's account view is complete, and unknown otherwise
     // (platform.md, "Account Availability").
     async adminBindings({ account, accountId } = {}) {
-      if (!delegatedHostWork) throw adminNotFound();
       const byAccount = account !== undefined;
       if (byAccount === (accountId !== undefined)) throw bindingsQueryInvalid();
       const valid = byAccount ? typeof account === "string" && ACCOUNT_ID.test(account) : typeof accountId === "string" && ID_GRAMMAR.test(accountId);
@@ -1992,9 +1953,8 @@ export function createIntegrationService({
       };
     },
 
-    // One release by its id (D27, the setting on): { release }, or 404 release.
+    // One release by its id (D27): { release }, or 404 release.
     async release(releaseId) {
-      if (!delegatedHostWork) throw adminNotFound();
       const found = typeof releaseId === "string" && RELEASE_ID.test(releaseId) ? await repository.releaseById(releaseId) : null;
       if (!found) throw releaseMissing();
       return { release: found };
@@ -2003,14 +1963,13 @@ export function createIntegrationService({
     // This Station's changes after `cursor`, oldest first, each with its integration's current settings. From cursor 0
     // the answer also lists every integration on the Station, so a Station starting fresh has a snapshot.
     //
-    // With the setting on and `checkpoint` (D29, ?checkpoint=1) the answer is the Station's state at one exact cursor
-    // instead, whatever cursor was sent (its shape is still checked, and "ahead" doesn't apply: the cursor is the Station's
-    // own newest event). Resuming at it with the feed delivers every later change and no earlier one. With the setting
-    // off the parameter is ignored: the answer is today's.
+    // With `checkpoint` (D29, ?checkpoint=1) the answer is the Station's state at one exact cursor instead, whatever cursor
+    // was sent (its shape is still checked, and "ahead" doesn't apply: the cursor is the Station's own newest event).
+    // Resuming at it with the feed delivers every later change and no earlier one.
     async changes(clientId, cursorInput, { checkpoint = false } = {}) {
       const station = await reportingStation(clientId);
       const cursor = feedCursor(cursorInput);
-      if (delegatedHostWork && checkpoint) return checkpointOf(station);
+      if (checkpoint) return checkpointOf(station);
       // A cursor this Station's history never reached (the Portal's database was restored from an older backup) can't
       // be served from: the Station must start again from cursor 0, whose snapshot is the current state.
       if (cursor > 0 && cursor > await repository.latestCursor(station.id)) throw failure(409, "This cursor is ahead of the Portal's history. Read the feed again from cursor 0.", "cursor_ahead");
@@ -2023,7 +1982,7 @@ export function createIntegrationService({
       const changes = events.filter((event) => event.kind !== REMOVING_KIND).map(({ id, at: when, integrationId, accountId, kind, state, reason, details }) => {
         // An Agora.Build admin's release of a binding (D27): the owner released, the release and the binding as the Station
         // last reported it. The admin and reason stay in the Portal's event and the release. Served as recorded, as the
-        // account changes are, even if the setting has been turned off since.
+        // account changes are.
         if (kind === RELEASE_KIND) {
           const { releaseId, binding } = details;
           return {
@@ -2032,32 +1991,30 @@ export function createIntegrationService({
           };
         }
         // An admin's disabling or enabling of an account: the admin and their reason stay in the Portal's event. Served as
-        // recorded, as Auth does, even if the setting has been turned off since. The baseline and the incomplete signal
-        // name no account.
+        // recorded, as Auth does. The baseline and the incomplete signal name no account.
         if (STATION_ACCOUNT_KINDS.includes(kind)) return { id, at: when, integrationId: null, kind, state: null, reason: AGORA_BUILD, account: ACCOUNT_KINDS.includes(kind) ? accountId : null };
         // Agora.Build's changes say only that: the admin and their reason stay in the Portal's event (spec §3.3.4).
         const masked = Object.hasOwn(OWNER_EVENTS, kind);
         const change = { id, at: when, integrationId, kind: masked ? OWNER_EVENTS[kind] : kind, state, reason: masked || details?.admin === true ? AGORA_BUILD : reason };
-        // A revocation recorded without the choice (before the setting) means "don't interrupt"; the later interrupt is one.
-        if (delegatedHostWork && kind === "integration_revoked") change.interruptRunning = details?.interruptRunning === true;
-        if (delegatedHostWork && kind === "integration_interrupt_requested") change.interruptRunning = true;
+        // A revocation recorded without the choice (before D29) means "don't interrupt"; the later interrupt is one.
+        if (kind === "integration_revoked") change.interruptRunning = details?.interruptRunning === true;
+        if (kind === "integration_interrupt_requested") change.interruptRunning = true;
         const row = integrationId ? current.get(integrationId) : null;
-        if (row) change.integration = feedIntegration(row, at, delegatedHostWork);
+        if (row) change.integration = feedIntegration(row, at);
         return change;
       });
       const answer = { changes, cursor: events.length ? events.at(-1).id : cursor };
       if (cursor === 0) {
-        answer.integrations = rows.map((row) => ({ id: row.id, ...feedIntegration(row, at, delegatedHostWork) }));
+        answer.integrations = rows.map((row) => ({ id: row.id, ...feedIntegration(row, at) }));
         // A built-in Station's snapshot includes every account disabled now (design III.5), as the availability table has it.
-        if (delegatedHostWork && station.builtIn) answer.disabledAccounts = await repository.disabledAccountList();
+        if (station.builtIn) answer.disabledAccounts = await repository.disabledAccountList();
       }
       return answer;
     },
 
     // The check of every removing Station (D29), run by the stack after each built-in Station sync that reached Auth
     // (hourly): each whose integrations are all revoked, or whose removal began 26 hours ago or more, is completed
-    // (completeIfDone). Whatever the setting: a removing Station exists only if it was on. Never throws; returns how many
-    // it completed.
+    // (completeIfDone). Never throws; returns how many it completed.
     async completeRemovals() {
       let stations;
       try {
@@ -2101,11 +2058,10 @@ export function createIntegrationService({
     // owner's next listing brings them in). Each entry is applied once: its cursor and time are kept in the event's
     // details. Returns "applied" or "skipped"; only a database failure throws, so the reader reads it again.
     //
-    // With the setting on (D29) an admin's interrupt_requested entry is followed the same way, and an account-level entry
-    // (account_disabled, account_enabled or accounts_baseline; no integration) is applied once, as the Portal's mode says,
-    // in the read pass `pass` ({ epoch }, from the reader) and only in that pass's epoch (accountChange). With it off,
-    // such an entry is skipped like any other kind this Portal does not follow, and first moves the Portal to waiting
-    // (accountsWait), as does one that is malformed or a person's own with the setting on.
+    // An admin's interrupt_requested entry (D29) is followed the same way, and an account-level entry (account_disabled,
+    // account_enabled or accounts_baseline; no integration) is applied once, as the Portal's mode says, in the read pass
+    // `pass` ({ epoch }, from the reader) and only in that pass's epoch (accountChange). One that is malformed or a
+    // person's own is skipped, and first moves the Portal to waiting (accountsWait).
     //
     // The feed may be read after the Portal already followed a newer change (an owner's listing, the owner's own call,
     // or a revocation). Such an entry is still recorded, and a pause or revocation still applies: a pause that is out
@@ -2114,10 +2070,10 @@ export function createIntegrationService({
     // keeps its state and the event says so (details.superseded), so a resume read late never undoes a newer pause
     // (Ruling R-A). Auth's clock and the Portal's are compared here, so they are kept in sync.
     async applyAuthChange(entry, pass) {
-      // An account-level entry this Portal skips (the setting is off, or the entry is malformed or a person's own) leaves
-      // it unable to follow Auth's accounts: whatever the entry's shape, a kind of this sort is one (D29, accountsWait).
+      // An account-level entry this Portal skips (malformed, or a person's own) leaves it unable to follow Auth's accounts:
+      // whatever the entry's shape, a kind of this sort is one (D29, accountsWait).
       const accountLevel = plainObject(entry) && ACCOUNT_LEVEL_KINDS.includes(entry.kind);
-      if (!changeEntry(entry, delegatedHostWork)) {
+      if (!changeEntry(entry)) {
         if (accountLevel) await accountsWait(pass);
         log("Auth change skipped: not a change entry.");
         return "skipped";
@@ -2137,7 +2093,7 @@ export function createIntegrationService({
       const applied = await appending(async (client) => {
         const row = await repository.integrationForUpdate(entry.clientId, client);
         if (!row || await repository.authChangeApplied(row.id, entry.cursor, entry.at, client)) return null;
-        const effect = authEffect(row, entry, { delegated: delegatedHostWork });
+        const effect = authEffect(row, entry);
         let superseded = false;
         if (entry.kind === "resumed" && Object.keys(effect.fields).length) {
           const { at: latest } = await repository.latestStatus(row.id, client);
@@ -2152,8 +2108,8 @@ export function createIntegrationService({
           details: {
             authCursor: entry.cursor, authAt: entry.at, admin: entry.admin === true,
             // The choice the entry states, as the Portal's own revocation and interrupt record it (D29).
-            ...(delegatedHostWork && entry.kind === "revoked" ? { interruptRunning: entry.interruptRunning === true } : {}),
-            ...(delegatedHostWork && entry.kind === "interrupt_requested" ? { interruptRunning: true } : {}),
+            ...(entry.kind === "revoked" ? { interruptRunning: entry.interruptRunning === true } : {}),
+            ...(entry.kind === "interrupt_requested" ? { interruptRunning: true } : {}),
             ...(after.state === "paused" && PAUSED_BY.includes(after.pausedBy) ? { pausedBy: after.pausedBy } : {}),
             ...(superseded ? { superseded: true } : {})
           }
@@ -2167,14 +2123,12 @@ export function createIntegrationService({
     },
 
     // The reader of Auth's feed (auth-changes.mjs) starts it over from its first entry: a first start, a reset (an
-    // operator emptied the cursor), or Auth's cursor is behind the Portal's (Auth was restored). With the setting on (D29),
-    // in one transaction: the epoch is raised (fencing every read pass that began before), the Portal starts rebuilding
-    // its view of the accounts from the feed's first entry into tables of its own (the live table is left alone), the
-    // cursor is emptied with it, and the view is no longer complete; if the Stations were told it was (or are owed the
-    // news), each active built-in Station gets one accounts_incomplete change, pushed after the commit. Returns the new
-    // epoch; with the setting off it does nothing.
+    // operator emptied the cursor), or Auth's cursor is behind the Portal's (Auth was restored). In one transaction (D29):
+    // the epoch is raised (fencing every read pass that began before), the Portal starts rebuilding its view of the
+    // accounts from the feed's first entry into tables of its own (the live table is left alone), the cursor is emptied
+    // with it, and the view is no longer complete; if the Stations were told it was (or are owed the news), each active
+    // built-in Station gets one accounts_incomplete change, pushed after the commit. Returns the new epoch.
     async accountsStartingOver() {
-      if (!delegatedHostWork) return undefined;
       const { epoch, told } = await appending(async (client) => {
         const sync = await repository.accountSync(client);
         const raised = await repository.startAccountsOver(client);
@@ -2185,21 +2139,14 @@ export function createIntegrationService({
     },
 
     // The reader found Auth's cursor moved by a Portal image from before migration 006 (auth-changes.mjs, the guard): that
-    // image skips account-level entries unrecorded, so what this Portal holds may miss some. With the setting on (D29) the
-    // answer is true, and the reader starts over (accountsStartingOver). With it off, the Portal moves to waiting as a
-    // skipped entry makes it (waitUnheard), takes the cursor as it is, and answers false: the reader reads on from it, and
-    // logs nothing new.
+    // image skips account-level entries unrecorded, so what this Portal holds may miss some (D29). The answer is true, and
+    // the reader starts over (accountsStartingOver).
     async accountsForeignCursor() {
-      if (delegatedHostWork) return true;
-      await appending(async (client) => {
-        await waitUnheard(client);
-        await repository.acceptAuthChangeCursor(client);
-      });
-      return false;
+      return true;
     },
 
-    // A read pass of Auth's feed reached its end (its last page wasn't full). With the setting on (D29) and the pass's
-    // epoch still current, in one transaction:
+    // A read pass of Auth's feed reached its end (its last page wasn't full). With the pass's epoch still current, in one
+    // transaction (D29):
     // * rebuilding, the Portal adopts the rebuild: for each account whose state differs from the live table (one in
     //   either only included; an account with no row is enabled), each active built-in Station gets one account_disabled
     //   or account_enabled change; the live table and applied entries become the rebuild's; if the rebuild applied a
@@ -2211,9 +2158,8 @@ export function createIntegrationService({
     // The Stations are pushed after the commit, and a failure rolls all of it back, so the next read does it. Several
     // replicas may call it at once: the event lock serializes them, and only the first finds anything to do. Adopting a
     // rebuild that changed an account or completed the view logs how many accounts changed, never which. Returns whether
-    // this call did something; a stale pass, or the setting off, does nothing.
+    // this call did something; a stale pass does nothing.
     async accountsCaughtUp(pass) {
-      if (!delegatedHostWork) return false;
       const done = await appending(async (client) => {
         const sync = await repository.accountSync(client);
         try {

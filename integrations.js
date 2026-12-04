@@ -27,8 +27,8 @@ const NO_DETAILS = "This Station does not offer details yet.";
 // An integration Agora.Build stopped (an admin's pause, or its owner's account disabled): only Agora.Build lifts it.
 const PAUSED_BY_AGORA = "Paused by Agora.Build";
 const LOCKED_NOTE = "Agora.Build paused this integration. Only Agora.Build can resume it; you can still revoke it.";
-// Delegated host work (D29), shown only while the Portal has the setting on (/api/me says delegatedHostWork): what a
-// revocation, a pause or an expiry means for work already on the hosts, and the choice to interrupt it.
+// Delegated host work (D29), always shown: what a revocation, a pause or an expiry means for work already on the hosts,
+// and the choice to interrupt it.
 const INTERRUPT_CHOICE = "Also interrupt the tasks running on your hosts now?";
 const EXPIRY_NOTE = "Expiry stops new work and queries. Work already accepted on your hosts runs until its deadline, at most 24 hours. Revoke to cancel work that hasn't started.";
 const PAUSE_NOTE = "Paused: new work is refused, and accepted work that hasn't started waits. Work running now continues.";
@@ -63,21 +63,18 @@ const words = (value) => String(value || "").replace(/_/g, " ");
 // (never dated) is too late, as at the server.
 const interruptible = (integration) => !integration.interruptRunning && Boolean(integration.revokedAt) && Date.now() - Date.parse(integration.revokedAt) <= DAY;
 // How a revocation went on the hosts, from the view's `revocation` ({ appliedHosts, outcome, unconfirmedHosts }, which
-// the server sends only with the setting on); a count, never host names. A revoking integration says how many hosts have
+// the server always sends); a count, never host names. A revoking integration says how many hosts have
 // applied it; a revoked one whose final report said deadline_passed says how many didn't confirm. Otherwise no note.
 const hostCount = (count) => count + (count === 1 ? " host" : " hosts");
 const appliedNote = (integration) => integration.state === "revoking" && integration.revocation?.appliedHosts >= 1 ? "Applied on " + hostCount(integration.revocation.appliedHosts) : "";
 const unconfirmedNote = (integration) => integration.state === "revoked" && integration.revocation?.outcome === "deadline_passed" && integration.revocation.unconfirmedHosts >= 1 ? "Revoked (" + hostCount(integration.revocation.unconfirmedHosts) + " didn't confirm; any unstarted work there has passed its deadline)" : "";
-// A binding attempt the built-in Station refused for this account (the browser list's `notices`, only with the setting
-// on): the R9 account's own id, as text, and the day. It never names the other account; the Portal doesn't send it.
+// A binding attempt the built-in Station refused for this account (the browser list's `notices`): the R9 account's own id, as text, and the day. It never names the other account; the Portal doesn't send it.
 const boundElsewhereNote = (notice) => "An attempt to bind your R9 account " + notice.accountId + " to another Agora.Build account at the built-in Station was refused (" + date(notice.attemptedAt) + ").";
 const ownerDisabledNote = (notice) => "An attempt to bind your R9 account " + notice.accountId + " at the built-in Station was refused while an owner account was disabled (" + date(notice.attemptedAt) + ").";
 const bindingNotice = (notice) => notice?.kind !== "binding_attempt" ? "" : notice.reason === "bound_elsewhere" ? boundElsewhereNote(notice) : notice.reason === "owner_disabled" ? ownerDisabledNote(notice) : "";
-// A removal that revokes integrations says, with the setting on, that tasks already running on the hosts continue; unless
+// A removal that revokes integrations says that tasks already running on the hosts continue; unless
 // the Station is removed, the owner of each revoked integration can still interrupt them.
-const indirect = (text) => me?.delegatedHostWork ? text + " " + INDIRECT_NOTE : text;
-// Remove Station says, with the setting on, how its two-phase removal goes (D29); off, today's text.
-const removalText = (text) => me?.delegatedHostWork ? REMOVAL_NOTE : text;
+const indirect = (text) => text + " " + INDIRECT_NOTE;
 // A removing Station's line (D29): how many of the integrations its removal waits for are revoked (the list's
 // removalProgress), as counts.
 const removingNote = (station) => "Removing: passing the revocations to your hosts" + (station.removalProgress ? " (" + station.removalProgress.done + " of " + station.removalProgress.total + " done)" : "");
@@ -270,7 +267,7 @@ function stationRow(station) {
   actions.append(details);
   if (owner) {
     const remove = el("button", { class: "inline-link", type: "button", text: "Remove Station", "aria-haspopup": "dialog" });
-    remove.addEventListener("click", () => confirmed(remove, output, ["Remove " + station.origin + "?", removalText("Every integration on this Station is revoked and its members lose access. This can't be undone."), "Remove Station"], async () => {
+    remove.addEventListener("click", () => confirmed(remove, output, ["Remove " + station.origin + "?", REMOVAL_NOTE, "Remove Station"], async () => {
       const answer = await request("/api/stations/" + segment(station.id), { method: "DELETE" });
       notify(answer.removing ? "Removal started." : "Station removed.");
       await loadAll();
@@ -311,7 +308,7 @@ async function loadStations(current = version) {
     if (current !== version) return;
     stations = result.stations;
     document.querySelector("#stations-stale").textContent = result.stale ? STALE : "";
-    const notices = me?.delegatedHostWork && Array.isArray(result.notices) ? result.notices.map(bindingNotice).filter(Boolean) : [];
+    const notices = Array.isArray(result.notices) ? result.notices.map(bindingNotice).filter(Boolean) : [];
     list.replaceChildren(...notices.map((text) => el("p", { class: "muted", text })), ...stations.map(stationRow));
     if (!stations.length) list.append(el("p", { class: "empty-panel", text: "No Stations yet. Add one to connect your apps to your agents." }));
   } catch (error) {
@@ -475,7 +472,6 @@ function rotatePanel(integration) {
 function integrationRow(integration) {
   const owner = integration.role === "owner";
   const state = integration.state;
-  const hostWork = Boolean(me?.delegatedHostWork);
   // Paused by Agora.Build: shown as such, with no Resume (Auth answers 409 admin_paused to anyone but an admin).
   const locked = state === "paused" && integration.pausedBy === "admin";
   const path = "/api/integrations/" + segment(integration.id) + "/";
@@ -502,7 +498,7 @@ function integrationRow(integration) {
   }
   if (!STOPPED.includes(state)) {
     const revoke = el("button", { class: "inline-link", type: "button", text: "Revoke", "aria-haspopup": "dialog" });
-    revoke.addEventListener("click", () => confirmed(revoke, output, ["Revoke " + integration.name + "?", "The app loses access through this integration for good. This can't be undone.", "Revoke integration", ...(hostWork ? [INTERRUPT_CHOICE] : [])], () => change("revoke", hostWork ? { interruptRunning: document.querySelector("#integration-confirm-check").checked } : undefined)));
+    revoke.addEventListener("click", () => confirmed(revoke, output, ["Revoke " + integration.name + "?", "The app loses access through this integration for good. This can't be undone.", "Revoke integration", INTERRUPT_CHOICE], () => change("revoke", { interruptRunning: document.querySelector("#integration-confirm-check").checked })));
     actions.append(revoke);
   }
   const history = el("button", { class: "inline-link", type: "button", text: "History", "aria-haspopup": "dialog" });
@@ -511,7 +507,7 @@ function integrationRow(integration) {
   // Within 24 hours of a revocation that left running tasks alone, either role may still interrupt them, unless the Station
   // has been removed (the server refuses it then). After History, so focus after a revoke (the row is re-rendered without
   // Revoke) goes back to History, as before.
-  if (hostWork && STOPPED.includes(state) && interruptible(integration) && !integration.stationRemoved) {
+  if (STOPPED.includes(state) && interruptible(integration) && !integration.stationRemoved) {
     const interrupt = el("button", { class: "inline-link", type: "button", text: "Interrupt running tasks", "aria-haspopup": "dialog" });
     interrupt.addEventListener("click", () => confirmed(interrupt, output, ["Interrupt running tasks?", "Tasks from " + integration.name + " that are still running on the hosts are interrupted now. This can't be undone.", "Interrupt running tasks"], () => change("interrupt")));
     actions.append(interrupt);
@@ -524,8 +520,8 @@ function integrationRow(integration) {
       rotatePanel(integration)
     );
   }
-  // With the setting on, what the state means for work already on the hosts.
-  const notes = !hostWork ? [] : [state === "paused" && PAUSE_NOTE, state === "expired" && EXPIRY_NOTE, STOPPED.includes(state) && integration.interruptRunning && INTERRUPTED_NOTE, appliedNote(integration), unconfirmedNote(integration), state === "revoked" && integration.pendingHostRevocation && PENDING_NOTE].filter(Boolean);
+  // What the state means for work already on the hosts.
+  const notes = [state === "paused" && PAUSE_NOTE, state === "expired" && EXPIRY_NOTE, STOPPED.includes(state) && integration.interruptRunning && INTERRUPTED_NOTE, appliedNote(integration), unconfirmedNote(integration), state === "revoked" && integration.pendingHostRevocation && PENDING_NOTE].filter(Boolean);
   const badge = el("span", { class: "state-badge state-badge--" + String(state).replace(/[^a-z_]/g, "").replace(/_/g, "-"), text: locked ? PAUSED_BY_AGORA : stateLabel(state) });
   const fact = (term, value) => value ? [el("dt", { text: term }), el("dd", { text: value })] : [];
   return el("article", { class: "account-card integration-item", "data-row": integration.id }, [
@@ -573,7 +569,7 @@ async function refresh() {
   const shown = Boolean(me?.account && me.integrationsAvailable);
   stationsSection.hidden = !shown;
   integrationsSection.hidden = !shown;
-  document.querySelector("#host-senders-note").hidden = !(shown && me.delegatedHostWork);
+  document.querySelector("#host-senders-note").hidden = !shown;
   if (!shown) {
     stations = [];
     closeStationForm();

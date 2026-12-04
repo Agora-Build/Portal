@@ -30,8 +30,8 @@
 //
 // The guard against an older image. A Portal image from before migration 006 saves the cursor alone, and moves it past
 // account-level entries without applying them. This one writes a copy with it, so a saved cursor that differs from its
-// copy (`foreign`) was moved by such an image. A read that finds one asks `foreignCursor` what to do: true (the setting
-// on) starts the read over, logged with OLDER_IMAGE; false (off: the service has moved to waiting) reads on from it.
+// copy (`foreign`) was moved by such an image. A read that finds one asks `foreignCursor` what to do: true (the service's
+// answer, D29) starts the read over, logged with OLDER_IMAGE; false (a reader given no such hook) reads on from it.
 import { ManageError } from "./auth-manage.mjs";
 
 export const AUTH_CHANGES = Object.freeze({ pollMs: 30000, minGapMs: 1000, pageSize: 100, pagesPerPull: 10 });

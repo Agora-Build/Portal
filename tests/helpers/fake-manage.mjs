@@ -11,17 +11,16 @@ export const BUILT_IN_REPORT_CLIENT = "s-" + "0".repeat(24) + "bs";
 // Auth's change feed (integrationChanges): every status change and owner account change, whoever made it; adminChange,
 // systemRevoke and setOwnerDisabled stand in for the admin site's calls and Auth's own changes, and call `onNudge` as
 // Auth nudges the Portal (Auth D26 Task 13). `failNext` makes the next call of that name fail with the given status and
-// code (after the gate, so the call is still recorded). `delegated` is Auth with delegated host work on (D29): disabling
-// or enabling an account then writes its own entry (no integration, no Station) ahead of the per-integration ones;
-// interruptChange, accountChange and baselineChange stand in for the admin site's interrupt and account calls and for
-// Auth's own accounts baseline; rawChange writes an entry as given, and restore stands for a restore from a backup that
-// loses the newest entries. A delegated Auth also
-// takes `interruptRunning` on a revocation and records it as `=== true` (false when it is left out); an Auth without
-// the setting refuses the key with 400 invalid_request. `sent` keeps each changeIntegration body as it went over the wire.
-// A delegated Auth also has the two-phase removal (D29): beginStationRemoval and completeStationRemoval (404 without the
-// setting, as an Auth without the routes, before the actor is looked at); a removing Station is listed with its status,
-// holds its origin, and is removed in one step by removeStation too.
-export function fakeManage({ now = Date.now, delegated = false } = {}) {
+// code (after the gate, so the call is still recorded). Auth does delegated host work (D29): disabling or enabling an
+// account writes its own entry (no integration, no Station) ahead of the per-integration ones; interruptChange,
+// accountChange and baselineChange stand in for the admin site's interrupt and account calls and for Auth's own accounts
+// baseline; rawChange writes an entry as given, and restore stands for a restore from a backup that loses the newest
+// entries. Auth takes `interruptRunning` on a revocation and records it as `=== true` (false when it is left out).
+// `sent` keeps each changeIntegration body as it went over the wire. Auth has the two-phase removal (D29):
+// beginStationRemoval and completeStationRemoval; a removing Station is listed with its status, holds its origin, and is
+// removed in one step by removeStation too. `beginAnswers404` makes Auth answer the begin 404 before it looks at the
+// actor, for the Portal's fallback to the one-step removal (R3).
+export function fakeManage({ now = Date.now, beginAnswers404 = false } = {}) {
   const stations = [];
   const integrations = [];
   // Accounts an admin has disabled (setOwnerDisabled): Auth refuses them as actor.
@@ -142,7 +141,7 @@ export function fakeManage({ now = Date.now, delegated = false } = {}) {
       return stations.filter((entry) => entry.builtIn && entry.status === "active")
         .map((entry) => ({ ...listedStation(entry), ...(auth.adminsListed ? { admins: [...entry.admins].sort() } : {}) }));
     },
-    // One step, whatever the setting, and on a removing Station too (D29: the Portal's fallback).
+    // One step, and on a removing Station too (D29: the Portal's fallback).
     async removeStation(id, actor) {
       await auth.gate("removeStation", actor);
       const station = stations.find((entry) => entry.id === id && (entry.status === "active" || entry.status === "removing"));
@@ -153,13 +152,12 @@ export function fakeManage({ now = Date.now, delegated = false } = {}) {
       station.reportClientRevoked = true;
       auth.revokeWhere((integration) => integration.stationId === id, { actor, reason: "station_removed" });
     },
-    // POST /manage/v1/stations/<id>/removal (D29, `delegated` only; otherwise 404 before the actor is looked at, as an Auth
-    // without the route answers): the owner begins a two-phase removal. The Station becomes removing and its integrations
-    // are revoked (station_removed, no interrupt); its report client stays. A removing one answers the same again; a
-    // removed or unknown one is 404.
+    // POST /manage/v1/stations/<id>/removal (D29; with `beginAnswers404`, 404 before the actor is looked at): the owner
+    // begins a two-phase removal. The Station becomes removing and its integrations are revoked (station_removed, no
+    // interrupt); its report client stays. A removing one answers the same again; a removed or unknown one is 404.
     async beginStationRemoval(id, actor) {
       await auth.open("beginStationRemoval", () => {
-        if (!delegated) fail(404, "not_found");
+        if (beginAnswers404) fail(404, "not_found");
         if (!valid(actor) || disabledAccounts.has(actor)) fail(400, "invalid_request");
       });
       const station = stations.find((entry) => entry.id === id && (entry.status === "active" || entry.status === "removing"));
@@ -173,12 +171,10 @@ export function fakeManage({ now = Date.now, delegated = false } = {}) {
       }
       return { status: "removing", removalStartedAt: station.removalStartedAt };
     },
-    // POST /manage/v1/stations/<id>/complete-removal (D29, `delegated` only; otherwise 404, again before the actor is looked
-    // at): the owner, or "system" (the Portal's own check), completes it: removed, its report client revoked. 204, again
-    // for one already removed; an active Station is 409 not_removing.
+    // POST /manage/v1/stations/<id>/complete-removal (D29): the owner, or "system" (the Portal's own check), completes it:
+    // removed, its report client revoked. 204, again for one already removed; an active Station is 409 not_removing.
     async completeStationRemoval(id, actor) {
       await auth.open("completeStationRemoval", () => {
-        if (!delegated) fail(404, "not_found");
         if (actor !== "system" && !valid(actor)) fail(400, "invalid_request");
       });
       const station = stations.find((entry) => entry.id === id);
@@ -249,11 +245,11 @@ export function fakeManage({ now = Date.now, delegated = false } = {}) {
       // What went over the wire: JSON leaves out what is undefined, so only the keys the Portal really sent are kept.
       auth.sent.push({ id, fields: JSON.parse(JSON.stringify({ ...fields, actor })) });
       await auth.gate("changeIntegration", actor);
-      // interruptRunning is a field only for an Auth with the setting on, and then a boolean that goes with a revocation:
-      // otherwise it is an unknown or a malformed field, 400 invalid_request, before anything else is decided.
-      if (interruptRunning !== undefined && (!delegated || typeof interruptRunning !== "boolean" || status !== "revoked")) fail(400, "invalid_request");
-      // Auth records `interruptRunning === true` for every revocation it makes while its setting is on.
-      if (delegated && status === "revoked") interruptRunning = interruptRunning === true;
+      // interruptRunning is a boolean that goes with a revocation: otherwise it is a malformed field, 400 invalid_request,
+      // before anything else is decided.
+      if (interruptRunning !== undefined && (typeof interruptRunning !== "boolean" || status !== "revoked")) fail(400, "invalid_request");
+      // Auth records `interruptRunning === true` for every revocation it makes.
+      if (status === "revoked") interruptRunning = interruptRunning === true;
       const integration = auth.findIntegration(id);
       const others = [r9Svc, quotaPerSecond, expiresAt].some((value) => value !== undefined);
       const station = stations.find((entry) => entry.id === integration.stationId);
@@ -291,9 +287,8 @@ export function fakeManage({ now = Date.now, delegated = false } = {}) {
     // nudge. Resuming an active integration and revoking a revoked one change nothing, as at Auth. Not a Portal call,
     // so it is not recorded in calls.
     adminChange(id, { status, actor, reason = "Admin test", interruptRunning }) {
-      // As in changeIntegration: only a delegated Auth takes interruptRunning, and it then records it for every revocation.
-      if (interruptRunning !== undefined && !delegated) fail(400, "invalid_request");
-      if (delegated && status === "revoked") interruptRunning = interruptRunning === true;
+      // As in changeIntegration: Auth records interruptRunning for every revocation.
+      if (status === "revoked") interruptRunning = interruptRunning === true;
       const integration = auth.findIntegration(id);
       const station = stations.find((entry) => entry.id === integration.stationId);
       const lifts = status === "active" && ((integration.status === "paused" && integration.pausedBy === "admin") || integration.status === "active");
@@ -326,8 +321,8 @@ export function fakeManage({ now = Date.now, delegated = false } = {}) {
       auth.onNudge?.();
       return listed(integration);
     },
-    // An admin disabling or enabling an account, as its own entry only (setOwnerDisabled writes it too when
-    // `delegated`): for an account that owns no integration, say.
+    // An admin disabling or enabling an account, as its own entry only (setOwnerDisabled writes it too): for an account
+    // that owns no integration, say.
     accountChange(account, disabled, { actor = null, reason = null } = {}) {
       recordAccount(account, disabled, { actor, reason });
       auth.onNudge?.();
@@ -363,21 +358,16 @@ export function fakeManage({ now = Date.now, delegated = false } = {}) {
     },
     // An admin disabling or enabling an account: Auth then refuses it as actor, or accepts it again, and writes one
     // owner_disabled or owner_enabled entry per integration it owns that is not revoked, each with that integration's
-    // status (Auth D26 R24). With delegated host work (`delegated`) the account's own entry comes first (D29).
+    // status (Auth D26 R24). The account's own entry comes first (D29).
     setOwnerDisabled(account, disabled, { actor = null, reason = null } = {}) {
       if (disabled) disabledAccounts.add(account);
       else disabledAccounts.delete(account);
-      let written = 0;
-      if (delegated) {
-        recordAccount(account, disabled, { actor, reason });
-        written += 1;
-      }
+      recordAccount(account, disabled, { actor, reason });
       for (const integration of integrations) {
         if (integration.owner !== account || integration.status === "revoked") continue;
         recordChange(integration, disabled ? "owner_disabled" : "owner_enabled", { actor, reason, admin: actor !== null });
-        written += 1;
       }
-      if (written) auth.onNudge?.();
+      auth.onNudge?.();
     },
     // GET /manage/v1/integration-changes (the Portal only): oldest first, after a cursor it handed out. As at Auth, the
     // newest cursor answers no changes and itself, and one beyond the newest change (Auth restored from an earlier

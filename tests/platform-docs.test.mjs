@@ -72,12 +72,12 @@ test("the example answers in platform.md are what the Portal gives", async (t) =
   // only, so the Portal's clock is pinned just after them rather than read: on the real date the test would stop passing a
   // month after the examples were written.
   const clock = { now: Date.parse("2026-11-22T10:00:00.000Z") };
-  const manage = fakeManage({ now: () => clock.now, delegated: true });
+  const manage = fakeManage({ now: () => clock.now });
   const served = { status: 200, body: "" };
   let counter = 0;
   const service = createIntegrationService({
     repository, db, manage, stationFetch: { async get() { return { ...served }; } }, pushFetch: { async post() { return { status: 202 }; } },
-    exchange: async () => ({}), now: () => clock.now, log: () => {}, challengeValue: () => "proof-value-" + (++counter), delegatedHostWork: true
+    exchange: async () => ({}), now: () => clock.now, log: () => {}, challengeValue: () => "proof-value-" + (++counter)
   });
   const register = async (accountId, origin) => {
     const challenge = await service.createChallenge(accountId, origin);

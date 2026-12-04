@@ -1,7 +1,7 @@
 // The admin API's gate (D27 slice 1, docs/integrations.md §3.3.5): Auth's 60-second portal.admin token, the admins from
 // Auth's built-in listing, the auth_time windows and the per-admin limits, over HTTP against a real service on the test
-// database. Slice 1's routes need DELEGATED_HOST_WORK (Task 4's tests, below); the gate's own tests use a path no route
-// has, which answers 404 not_found only once the gate has passed.
+// database. Slice 1's routes are Task 4's tests, below; the gate's own tests use a path no route has, which answers 404
+// not_found only once the gate has passed.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -47,7 +47,7 @@ const close = (instance) => new Promise((done) => { instance.close(done); instan
 // `synced` is false; null (and the test skipped) without PORTAL_TEST_DATABASE_URL. node:test runs a test's after hooks in
 // the order they were added, and a push still in flight reads the database, so the database is closed by our own hook, once
 // the service's pushes are done.
-async function stack(t, { delegatedHostWork = false, synced = true } = {}) {
+async function stack(t, { synced = true } = {}) {
   const closing = [];
   let service = null;
   t.after(async () => {
@@ -56,12 +56,12 @@ async function stack(t, { delegatedHostWork = false, synced = true } = {}) {
   });
   const db = await testDatabase({ after: (hook) => closing.push(hook) });
   if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return null; }
-  const manage = fakeManage({ delegated: delegatedHostWork });
+  const manage = fakeManage();
   const built = manage.seedBuiltIn({ integrations: true, admins: [ADMIN, ADMIN_TOO] });
   const pushes = [];
   service = createIntegrationService({
     repository: createRepository(db), db, manage, stationFetch: { async get() { return { status: 404, body: "" }; } },
-    pushFetch: { async post(url, body) { pushes.push({ url, body }); return { status: 202 }; } }, exchange: async () => ({}), log: () => {}, delegatedHostWork
+    pushFetch: { async post(url, body) { pushes.push({ url, body }); return { status: 202 }; } }, exchange: async () => ({}), log: () => {}
   });
   if (synced) assert.equal(await service.syncBuiltIn(), true);
   await service._pushesIdle();
@@ -70,7 +70,7 @@ async function stack(t, { delegatedHostWork = false, synced = true } = {}) {
 
 // The Portal with the stand-in IdP. `integrations` is the service (or null: no Portal database), `adminClientId` is
 // PORTAL_ADMIN_CLIENT_ID (null: unset), `idp: false` is a Portal without Auth's settings.
-async function start(t, { integrations = null, adminClientId = ADMIN_CLIENT, delegatedHostWork = false, idp: withIdp = true, ...options } = {}) {
+async function start(t, { integrations = null, adminClientId = ADMIN_CLIENT, idp: withIdp = true, ...options } = {}) {
   const saved = process.env.DATABASE_URL;
   delete process.env.DATABASE_URL;
   t.after(() => { if (saved !== undefined) process.env.DATABASE_URL = saved; });
@@ -80,7 +80,7 @@ async function start(t, { integrations = null, adminClientId = ADMIN_CLIENT, del
   const instance = createAppServer(root, {
     monitor: false, store, idp, siteUrl, billingClients: null, log: () => {}, models: createModelClient(modelConfig({})),
     calls: createAgoraCalls(agoraConfig(env)), signaling: createSignaling(signalingConfig(env)), channelSecret: env.SPACES_SIGNALING_SECRET,
-    integrations, portalAdminClientId: adminClientId ?? "", delegatedHostWork: delegatedHostWork ? "1" : "0", ...options
+    integrations, portalAdminClientId: adminClientId ?? "", ...options
   });
   await new Promise((done) => instance.listen(0, "127.0.0.1", done));
   t.after(() => close(instance));
@@ -123,15 +123,13 @@ test("without PORTAL_ADMIN_CLIENT_ID, or without the Portal database, every admi
   }
 });
 
-test("a valid admin token passes the gate, portal.admin among other scopes too, whatever DELEGATED_HOST_WORK is", async (t) => {
+test("a valid admin token passes the gate, portal.admin among other scopes too", async (t) => {
   const s = await stack(t);
   if (!s) return;
-  for (const delegatedHostWork of [false, true]) {
-    const app = await start(t, { integrations: s.service, delegatedHostWork });
-    assert.deepEqual(await answer(await call(app, PASSED, { bearer: await adminToken(app) })), passed);
-    assert.deepEqual(await answer(await call(app, PASSED, { bearer: await adminToken(app, { scope: "openid portal.admin" }) })), passed);
-    assert.deepEqual(await answer(await call(app, "/api/admin/v1", { method: "POST", bearer: await adminToken(app) })), passed);
-  }
+  const app = await start(t, { integrations: s.service });
+  assert.deepEqual(await answer(await call(app, PASSED, { bearer: await adminToken(app) })), passed);
+  assert.deepEqual(await answer(await call(app, PASSED, { bearer: await adminToken(app, { scope: "openid portal.admin" }) })), passed);
+  assert.deepEqual(await answer(await call(app, "/api/admin/v1", { method: "POST", bearer: await adminToken(app) })), passed);
 });
 
 test("a missing, malformed or invalid token is 401 token, and a cookie never counts", async (t) => {
@@ -258,7 +256,7 @@ const OTHER_ROUTES = [
 test("an admin token works on no other route and never makes an account", async (t) => {
   for (const adminClientId of [ADMIN_CLIENT, null]) {
     const app = await start(t, { adminClientId });
-    // The scope alone makes a token an admin token; with the setting, so does the admin client.
+    // The scope alone makes a token an admin token; with PORTAL_ADMIN_CLIENT_ID set, so does the admin client.
     const tokens = [await adminToken(app), await adminToken(app, { client_id: "astation" })];
     if (adminClientId) tokens.push(await adminToken(app, { scope: "credits" }));
     for (const bearer of tokens) {
@@ -267,7 +265,7 @@ test("an admin token works on no other route and never makes an account", async 
       }
     }
     assert.equal(((await app.store.snapshot()).accounts ?? []).some((account) => account.id === ADMIN), false, "no account is made for it");
-    // Without the setting, the admin client's token without portal.admin is an ordinary app token, as today.
+    // Without PORTAL_ADMIN_CLIENT_ID, the admin client's token without portal.admin is an ordinary app token, as today.
     if (!adminClientId) assert.equal((await call(app, "/api/v1/me", { bearer: await adminToken(app, { sub: OWNER, scope: "credits" }) })).status, 200);
   }
 });
@@ -417,14 +415,13 @@ test("a request on an admin path makes no account and sets no cookie, whoever se
   assert.deepEqual(accounts.filter((account) => [ADMIN, ADMIN_TOO, OWNER].includes(account.id)), [], "no account is made");
 });
 
-// Slice 1's routes (D27, DELEGATED_HOST_WORK=1): reading bindings, releasing one, and reading a release, as the admin site
-// calls them.
+// Slice 1's routes (D27): reading bindings, releasing one, and reading a release, as the admin site calls them.
 const BODY = (error) => ({ error, code: "body" });
 
-test("with the setting on: GET bindings, POST bindings/release and GET releases/<id> over HTTP", async (t) => {
-  const s = await stack(t, { delegatedHostWork: true });
+test("GET bindings, POST bindings/release and GET releases/<id> over HTTP", async (t) => {
+  const s = await stack(t);
   if (!s) return;
-  const app = await start(t, { integrations: s.service, delegatedHostWork: true });
+  const app = await start(t, { integrations: s.service });
   const genesisHash = "b".repeat(64);
   await s.service.report(s.built.reportClientId, { state: "binding_changed", reportId: "binding_changed:" + "1".repeat(64), account: OWNER, accountId: "r9:account-1", genesisHash, bindingId: "bind-1", version: 3, bindingState: "bound" });
   const read = await adminToken(app);
@@ -464,26 +461,10 @@ test("with the setting on: GET bindings, POST bindings/release and GET releases/
   assert.deepEqual(feed.changes.filter((change) => change.kind === "binding_released").map((change) => change.releaseId), [release.releaseId]);
 });
 
-test("with the setting off the three routes are 404 not_found once the gate has passed, and nothing is written", async (t) => {
+test("an oversized body is 413 body, read through the 16 KB limit, and writes no admin_actions row, whether its length is declared or streamed", async (t) => {
   const s = await stack(t);
   if (!s) return;
-  const app = await start(t, { integrations: s.service, delegatedHostWork: false });
-  const routes = [
-    ["GET", "/api/admin/v1/bindings?account=" + OWNER],
-    ["POST", "/api/admin/v1/bindings/release", { stationId: s.built.id, accountId: "r9:account-1", genesisHash: "b".repeat(64), bindingId: "bind-1", version: 3, reason: "Lost account.", key: "form:0001" }],
-    ["GET", "/api/admin/v1/releases/rl-" + "0".repeat(26)]
-  ];
-  for (const [method, path, data] of routes) {
-    assert.deepEqual(await answer(await call(app, path, { method, bearer: await adminToken(app), data })), passed, method + " " + path);
-    assert.deepEqual(await answer(await call(app, path, { method, data })), TOKEN, "the gate still comes first: " + path);
-  }
-  assert.equal((await s.db.pool.query("SELECT count(*)::int AS n FROM admin_actions")).rows[0].n, 0);
-});
-
-test("an oversized body is 413 body, read through the 16 KB limit, and writes no admin_actions row, whether its length is declared or streamed", async (t) => {
-  const s = await stack(t, { delegatedHostWork: true });
-  if (!s) return;
-  const app = await start(t, { integrations: s.service, delegatedHostWork: true });
+  const app = await start(t, { integrations: s.service });
   const bearer = await adminToken(app);
   const data = { stationId: s.built.id, accountId: "r9:account-1", genesisHash: "b".repeat(64), bindingId: "bind-1", version: 3, reason: "Lost account.", key: "form:0001" };
   const actions = async () => (await s.db.pool.query("SELECT count(*)::int AS n FROM admin_actions")).rows[0].n;
@@ -499,7 +480,7 @@ test("an oversized body is 413 body, read through the 16 KB limit, and writes no
 });
 
 test("a database failure inside a route is 503 unavailable, logged by its code only, and a refusal of the service passes through unchanged", async (t) => {
-  const s = await stack(t, { delegatedHostWork: true });
+  const s = await stack(t);
   if (!s) return;
   const data = { stationId: s.built.id, accountId: "r9:account-1", genesisHash: "b".repeat(64), bindingId: "bind-1", version: 3, reason: "Lost account.", key: "form:0001" };
   const requests = [["GET", "/api/admin/v1/bindings?account=" + OWNER], ["POST", "/api/admin/v1/bindings/release", data], ["GET", "/api/admin/v1/releases/rl-" + "0".repeat(26)]];
@@ -510,7 +491,7 @@ test("a database failure inside a route is 503 unavailable, logged by its code o
   for (const [label, failure, reason] of failures) {
     const lines = [];
     const down = () => { throw failure; };
-    const app = await start(t, { integrations: { ...s.service, adminBindings: down, release: down, releaseBinding: down }, delegatedHostWork: true, log: adminLog(lines) });
+    const app = await start(t, { integrations: { ...s.service, adminBindings: down, release: down, releaseBinding: down }, log: adminLog(lines) });
     const bearer = await adminToken(app);
     for (const [method, path, payload] of requests) {
       const response = await call(app, path, { method, bearer, data: payload });
@@ -522,7 +503,7 @@ test("a database failure inside a route is 503 unavailable, logged by its code o
   }
   // The service's own refusals are its answer, not a 503, and are not logged.
   const lines = [];
-  const app = await start(t, { integrations: s.service, delegatedHostWork: true, log: adminLog(lines) });
+  const app = await start(t, { integrations: s.service, log: adminLog(lines) });
   assert.deepEqual(await answer(await call(app, "/api/admin/v1/bindings", { bearer: await adminToken(app) })), [400, { error: "Search by exactly one of account (an ab… account ID) or accountId (an R9 account ID).", code: "query" }]);
   assert.deepEqual(await answer(await call(app, "/api/admin/v1/releases/nope", { bearer: await adminToken(app) })), [404, { error: "This release was not found.", code: "release" }]);
   assert.deepEqual(lines, []);

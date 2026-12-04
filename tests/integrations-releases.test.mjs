@@ -21,11 +21,11 @@ const RELEASE_ID = /^rl-[0-9a-hjkmnp-tv-z]{26}$/;
 const RELEASE_KEYS = ["releaseId", "stationId", "account", "accountId", "genesisHash", "bindingId", "version", "state", "requestedAt", "settledAt", "settledVersion", "actor", "reason"];
 const publicJwk = () => generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ format: "jwk" });
 
-// The built-in Station (admins ADMIN and ADMIN_TOO) synced on a delegated Portal whose clock is still unless a test moves
-// it. `wrap` wraps the repository the service uses; `make(repository, options)` builds another service on the same database.
+// The built-in Station (admins ADMIN and ADMIN_TOO) synced on a Portal whose clock is still unless a test moves it. `wrap`
+// wraps the repository the service uses; `make(repository)` builds another service on the same database.
 // node:test runs a test's after hooks in the order they were added, and a push still in flight reads the database, so the
 // database is closed by our own hook, once every service made here has finished its pushes.
-async function setup(t, { delegatedHostWork = true, wrap = (repository) => repository } = {}) {
+async function setup(t, { wrap = (repository) => repository } = {}) {
   const closing = [];
   const services = [];
   t.after(async () => {
@@ -36,16 +36,16 @@ async function setup(t, { delegatedHostWork = true, wrap = (repository) => repos
   if (!db) { t.skip("PORTAL_TEST_DATABASE_URL is not set."); return null; }
   const repository = createRepository(db);
   const clock = { now: Date.parse("2026-11-27T10:00:00.000Z") };
-  const manage = fakeManage({ now: () => clock.now, delegated: true });
+  const manage = fakeManage({ now: () => clock.now });
   const built = manage.seedBuiltIn({ integrations: true, admins: [ADMIN, ADMIN_TOO] });
   const pushFetch = { posts: [], async post(url, body) { pushFetch.posts.push({ url, body }); return { status: 202 }; } };
   const logged = [];
   const served = { status: 200, body: "" };
   let counter = 0;
-  const make = (repo, options = {}) => {
+  const make = (repo) => {
     const made = createIntegrationService({
       repository: repo, db, manage, stationFetch: { async get() { return { ...served }; } }, pushFetch, exchange: async () => ({}), now: () => clock.now,
-      log: (line) => logged.push(line), challengeValue: () => "proof-value-" + (++counter), delegatedHostWork, ...options
+      log: (line) => logged.push(line), challengeValue: () => "proof-value-" + (++counter)
     });
     services.push(made);
     return made;
@@ -363,20 +363,6 @@ test("the action is written started before anything else: if that write fails, n
   assert.deepEqual([await count(s, "binding_releases"), await count(s, "integration_events", "kind = 'binding_released'"), await count(s, "admin_actions")], [0, 0, 0]);
 });
 
-test("with DELEGATED_HOST_WORK off a release is 404 not_found and writes nothing; a release recorded while it was on stays on the feed", async (t) => {
-  const s = await setup(t);
-  if (!s) return;
-  await report(s);
-  const off = s.make(s.repository, { delegatedHostWork: false });
-  await assert.rejects(off.releaseBinding(ADMIN, body(s)), refused(404, "not_found", "This admin route was not found."));
-  await assert.rejects(off.releaseBinding(ADMIN, null), refused(404, "not_found"), "before the body is looked at");
-  assert.deepEqual([await count(s, "binding_releases"), await count(s, "admin_actions")], [0, 0]);
-  const made = await s.service.releaseBinding(ADMIN, body(s));
-  const feed = await off.changes(s.built.reportClientId, "0");
-  assert.deepEqual(feed.changes.filter((change) => change.kind === "binding_released").map((change) => change.releaseId), [made.release.releaseId], "served as recorded");
-  await off._pushesIdle();
-});
-
 // Reading (D27): the admin site's "R9 bindings" page and a release's own page.
 const BINDING_KEYS = ["stationId", "account", "accountState", "accountId", "genesisHash", "bindingId", "version", "bindingState", "updatedAt", "releases"];
 
@@ -447,16 +433,6 @@ test("release reads one release by its id, and anything else is 404 release", as
   for (const id of ["rl-" + "0".repeat(26), made.releaseId.toUpperCase(), "rl-", undefined, 7]) {
     await assert.rejects(s.service.release(id), refused(404, "release", "This release was not found."), String(id));
   }
-});
-
-test("with DELEGATED_HOST_WORK off, reading bindings and releases is 404 not_found", async (t) => {
-  const s = await setup(t);
-  if (!s) return;
-  await report(s);
-  const made = (await s.service.releaseBinding(ADMIN, body(s))).release;
-  const off = s.make(s.repository, { delegatedHostWork: false });
-  await assert.rejects(off.adminBindings({ account: OWNER }), refused(404, "not_found"));
-  await assert.rejects(off.release(made.releaseId), refused(404, "not_found"));
 });
 
 // The Station's side (D27, Portal #41): the checkpoint lists every pending release in its snapshot, and the Station's own
@@ -635,15 +611,4 @@ test("settling happens once: a report whose transaction failed settles when it i
   await s.service.report(s.built.reportClientId, { ...applying, reportId: "binding_changed:" + "b".repeat(64) });
   assert.deepEqual((await s.service.release(pending.releaseId)).release, settled);
   assert.equal(await count(s, "binding_releases", "state <> 'pending'"), 1);
-});
-
-test("with DELEGATED_HOST_WORK off the checkpoint is ignored and a binding report is 400, so nothing is listed or settled", async (t) => {
-  const s = await setup(t);
-  if (!s) return;
-  await report(s);
-  const pending = (await s.service.releaseBinding(ADMIN, body(s))).release;
-  const off = s.make(s.repository, { delegatedHostWork: false });
-  assert.equal(Object.hasOwn(await off.changes(s.built.reportClientId, "0", CHECKPOINT), "checkpoint"), false);
-  await assert.rejects(off.report(s.built.reportClientId, { state: "binding_changed", reportId: "binding_changed:" + "c".repeat(64), account: OWNER, accountId: R9_ACCOUNT, genesisHash: GENESIS, bindingId: "bind-1", version: 4, bindingState: "released" }), refused(400, "report"));
-  assert.equal((await s.service.release(pending.releaseId)).release.state, "pending");
 });

@@ -294,8 +294,8 @@ export function createRepository(db) {
     },
 
     // The account's integrations on a Station that count against a plan limit: every state but revoked, not expired.
-    // With revokingHoldsPlace false (the setting on, D29 Phase B) a revoking one doesn't count either: Auth has revoked
-    // it and issues it no token, though it may stay revoking for a day or more until its Station's final report.
+    // With revokingHoldsPlace false (as the service always counts, D29 Phase B) a revoking one doesn't count either: Auth
+    // has revoked it and issues it no token, though it may stay revoking for a day or more until its Station's final report.
     async countLiveIntegrations(stationId, ownerAccount, now, client, { revokingHoldsPlace = true } = {}) {
       const { rows } = await run(client,
         "SELECT count(*)::int AS n FROM integrations WHERE station_id = $1 AND owner_account = $2 AND state <> 'revoked' AND ($4 OR state <> 'revoking') AND expires_at > $3",
@@ -489,12 +489,6 @@ export function createRepository(db) {
       return rowCount > 0;
     },
 
-    // Takes the saved cursor as it is, an older image's included: its copy is set to it (service.accountsForeignCursor,
-    // with the setting off, once it has made the Portal wait).
-    async acceptAuthChangeCursor(client) {
-      await run(client, "UPDATE auth_change_feed SET accounts_cursor = cursor WHERE id");
-    },
-
     // How the Portal follows Auth's accounts (D29, service.accountChange): { mode, epoch, incompleteOwed, rebuildBaseline }.
     // mode is rebuilding, live or waiting; rebuildBaseline is the { cursor, at } of the accounts_baseline the current
     // rebuild applied, or null. Its writers hold the event lock. A missing row reads as waiting.
@@ -513,8 +507,8 @@ export function createRepository(db) {
       await run(client, "UPDATE auth_change_feed SET accounts_mode = $1 WHERE id", [mode]);
     },
 
-    // Whether the built-in Stations are owed an accounts_incomplete change: the view stopped being complete while the
-    // setting was off, when nothing is written to them.
+    // Whether the built-in Stations are owed an accounts_incomplete change: the view stopped being complete while a Portal
+    // ran with delegated host work off, when nothing was written to them. The service only clears it now, once paid.
     async setAccountsIncompleteOwed(owed, client) {
       if (typeof owed !== "boolean") throw new TypeError("owed must be true or false.");
       await run(client, "UPDATE auth_change_feed SET accounts_incomplete_owed = $1 WHERE id", [owed]);

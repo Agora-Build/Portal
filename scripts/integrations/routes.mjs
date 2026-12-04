@@ -12,7 +12,7 @@ import { createIntegrationService } from "./service.mjs";
 const ID = "[A-Za-z0-9_-]{1,64}";
 const STATION = new RegExp("^/api/stations/(" + ID + ")(?:/(members|read-token)(?:/([^/]+))?)?$");
 const INTEGRATION = new RegExp("^/api/integrations/(" + ID + ")/(keys|pause|resume|revoke|renew|settings|events|approval)$");
-// Interrupt running tasks (D29): added by the browser session after a revocation; the setting on only.
+// Interrupt running tasks (D29): added by the browser session after a revocation.
 const INTERRUPT = new RegExp("^/api/integrations/(" + ID + ")/interrupt$");
 const PARTITION_INTERVAL = 3600000;
 // After a built-in Station sync: the next one an hour later, or a minute later when it failed (Auth unreachable).
@@ -34,18 +34,18 @@ export const readyIntegrations = (service, nudge = () => {}) => ({ service, read
 // The service over `db`. ready() migrates and creates the event partitions before the first request, once; a failure
 // answers 503 and the next request tries again. The partitions are then kept up hourly. `stationFetch` (proof of
 // control), `pushFetch` (change nudges), `builtInSyncAfter` and `authChanges` (the timing of the reader of Auth's
-// change feed) are only given by tests; production uses the defaults. `delegatedHostWork` is DELEGATED_HOST_WORK=1 (D29).
-export function createIntegrationStack({ db, manage, idp, log, stationFetch = createStationFetch(), pushFetch, builtInSyncAfter = BUILT_IN_SYNC_AFTER, authChanges = AUTH_CHANGES, delegatedHostWork = false }) {
+// change feed) are only given by tests; production uses the defaults.
+export function createIntegrationStack({ db, manage, idp, log, stationFetch = createStationFetch(), pushFetch, builtInSyncAfter = BUILT_IN_SYNC_AFTER, authChanges = AUTH_CHANGES }) {
   const exchange = (idToken, origin) => idp ? idp.exchangeForStation(idToken, origin) : Promise.reject(new TokenError(503, "unavailable"));
   const repository = createRepository(db);
   // Auth's change feed (spec §3.3.4, D26): read once the stack is ready, then after every nudge from Auth, every 30
   // seconds, and when Auth answers 409 admin_paused to a resume (it changed something the Portal has not read yet).
   let feed = null;
-  const service = createIntegrationService({ repository, db, manage, stationFetch, pushFetch, exchange, log, authChanged: () => feed?.request(), delegatedHostWork });
+  const service = createIntegrationService({ repository, db, manage, stationFetch, pushFetch, exchange, log, authChanged: () => feed?.request() });
   // The reader tells the service when it starts the feed over and when it has caught up, and hands it the read pass
   // (its epoch) with each change and at the end: account availability is rebuilt from the feed's first entry, and a read
-  // that began before another replica started over is fenced (D29, the setting on; with it off the hooks do nothing). It
-  // also asks the service what to do with a cursor an older Portal image moved: start over (on) or wait (off).
+  // that began before another replica started over is fenced (D29). It also asks the service what to do with a cursor an
+  // older Portal image moved: the service starts over.
   feed = createAuthChanges({
     repository, manage, apply: (change, pass) => service.applyAuthChange(change, pass), log, settings: authChanges,
     startingOver: () => service.accountsStartingOver(), caughtUp: (pass) => service.accountsCaughtUp(pass),
@@ -124,14 +124,13 @@ export function integrationsFromEnv(env, { idp, log, stationFetch, pushFetch, au
     log("Stations and integrations are unavailable: " + (error instanceof TypeError ? error.message : "their settings are invalid") + ".");
     return null;
   }
-  return createIntegrationStack({ db: createDatabase(env.DATABASE_URL, { log }), manage, idp, log, stationFetch, pushFetch, authChanges, delegatedHostWork: env.DELEGATED_HOST_WORK === "1" });
+  return createIntegrationStack({ db: createDatabase(env.DATABASE_URL, { log }), manage, idp, log, stationFetch, pushFetch, authChanges });
 }
 
 // Maps HTTP requests to the integration service. Returns null when the request is not an integration route. `caller`
 // is the verified bearer (only ever on the v1 routes; serve.mjs refuses it elsewhere), `scoped(scope)` checks its scope
-// and returns its account, and `idToken()` reads the browser session's ID token. `delegatedHostWork` (D29) is read by
-// serve.mjs as the service reads it: off by default, and off is today's routes and bodies.
-export async function handleIntegrations({ path, method, url, read, service, caller, scoped, invalidToken, portalUser, idToken, limit, planOf = async () => "basic", delegatedHostWork = false }) {
+// and returns its account, and `idToken()` reads the browser session's ID token.
+export async function handleIntegrations({ path, method, url, read, service, caller, scoped, invalidToken, portalUser, idToken, limit, planOf = async () => "basic" }) {
   if (!integrationPath(path)) return null;
   if (!service) throw new AppError(503, "Stations and integrations need the Portal database.");
   const ok = (body) => ({ status: 200, body });
@@ -151,8 +150,8 @@ export async function handleIntegrations({ path, method, url, read, service, cal
   }
   if (path === "/api/stations/changes" && method === "GET") {
     const clientId = reporter(); limit("changes:" + clientId, 120, 60000);
-    // ?checkpoint=1 (D29): the Station's state at one exact cursor. Ignored with the setting off.
-    return ok(await service.changes(clientId, url.searchParams.get("cursor") ?? "0", { checkpoint: delegatedHostWork && url.searchParams.get("checkpoint") === "1" }));
+    // ?checkpoint=1 (D29): the Station's state at one exact cursor.
+    return ok(await service.changes(clientId, url.searchParams.get("cursor") ?? "0", { checkpoint: url.searchParams.get("checkpoint") === "1" }));
   }
   if (path === "/api/integrations" && method === "GET") {
     return ok(await service.integrations(listing("integrations", caller ? scoped("integrations:read") : await portalUser())));
@@ -165,14 +164,14 @@ export async function handleIntegrations({ path, method, url, read, service, cal
   }
   // Astation revokes for the owner, saying whether to interrupt the tasks running on their hosts (D29). The browser's
   // revoke, below, is the same path without a token.
-  if (delegatedHostWork && integration?.[2] === "revoke" && method === "POST" && caller) {
+  if (integration?.[2] === "revoke" && method === "POST" && caller) {
     const accountId = changing(scoped("integrations:approve"));
     return ok(await service.revokeNative(accountId, integration[1], { interruptRunning: (await read()).interruptRunning, clientId: caller.clientId }));
   }
 
   // Astation's Station directory (D29, issue 40): the Stations the account can use and those it lost in the last 30 days, in
   // pages. The browser's list, below, is the same path without a token.
-  if (delegatedHostWork && path === "/api/stations" && method === "GET" && caller) {
+  if (path === "/api/stations" && method === "GET" && caller) {
     return ok(await service.directory(listing("stations", scoped("integrations:read")), { cursor: url.searchParams.get("cursor"), limit: url.searchParams.get("limit") }));
   }
 
@@ -200,8 +199,8 @@ export async function handleIntegrations({ path, method, url, read, service, cal
       if (method === "DELETE") { await service.unshare(changing(await portalUser()), id, member); return ok({ unshared: true }); }
       return null;
     }
-    // { removed: true }, or with the setting on, while its two-phase removal runs, { removed: false, removing: true,
-    // completeBy } (D29).
+    // While its two-phase removal runs (D29), { removed: false, removing: true, completeBy }; { removed: true } once it is
+    // removed.
     if (!action && method === "DELETE") return ok(await service.removeStation(changing(await portalUser()), id));
     if (action === "members" && method === "GET") return ok(await service.members(listing("members", await portalUser()), id));
     if (action === "read-token" && method === "POST") {
@@ -210,16 +209,16 @@ export async function handleIntegrations({ path, method, url, read, service, cal
     }
     return null;
   }
-  const interrupt = delegatedHostWork && method === "POST" ? INTERRUPT.exec(path) : null;
+  const interrupt = method === "POST" ? INTERRUPT.exec(path) : null;
   if (interrupt) return ok(await service.interrupt(changing(await portalUser()), interrupt[1]));
   if (!integration) return null;
   const [, id, action] = integration;
   if (action === "events") return method === "GET" ? ok(await service.history(await portalUser(), id)) : null;
   if (method !== "POST") return null;
   const accountId = changing(await portalUser());
-  // With the setting on the browser's revoke says whether to interrupt running tasks; without it, it reads no body.
-  if (action === "revoke" && delegatedHostWork) return ok(await service.revoke(accountId, id, { interruptRunning: (await read()).interruptRunning }));
-  if (action === "pause" || action === "resume" || action === "revoke") return ok(await service[action](accountId, id));
+  // The browser's revoke says whether to interrupt running tasks (D29).
+  if (action === "revoke") return ok(await service.revoke(accountId, id, { interruptRunning: (await read()).interruptRunning }));
+  if (action === "pause" || action === "resume") return ok(await service[action](accountId, id));
   if (action === "keys") return { status: 201, body: await service.rotateKey(accountId, id, { publicJwk: (await read()).publicJwk }) };
   if (action === "renew") return ok(await service.renew(accountId, id, { expiresInDays: (await read()).expiresInDays }, { plan: await planOf(accountId) }));
   if (action === "settings") return ok(await service.settings(accountId, id, { quotaPerSecond: (await read()).quotaPerSecond }));
