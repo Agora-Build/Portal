@@ -583,9 +583,9 @@ Auth's clients file must be set up for this:
   `"stationScopes": ["station.read"]`, its `backchannelLogoutUri`, and
   `"changesNudgeUri": "<SITE_URL>/auth/integration-changes"` (see "Admin Changes From Auth").
 
-Migration `004_delegated_host_work.sql` adds `integrations.revoked_at` and `integrations.interrupt_running`. `revoked_at`
-is recorded for every revocation (one from Auth's feed takes Auth's time); `interrupt_running` is set when a revocation
-asks to interrupt running tasks, below.
+Migration `004_delegated_host_work.sql` adds `integrations.revoked_at` and `integrations.interrupt_running`.
+`revoked_at` is recorded for every revocation (one from Auth's feed takes Auth's time); `interrupt_running` is set when
+a revocation asks to interrupt running tasks, below.
 
 Migration `005_station_reports.sql` adds the tables `station_reports` and `revocation_hosts` and the columns
 `integrations.revocation_outcome` and `integrations.revocation_pending_hosts`, for the Station's revocation reports of
@@ -626,8 +626,8 @@ many hosts applied the revocation ("Routes", "For Station Builders"). The third 
 (`GET /api/v1/stations`), the exact-cursor checkpoint (`?checkpoint=1`), account availability with its completeness mark
 and the built-in Station's two binding reports (`binding_changed` and `binding_attempt`). Removing a custom Station is
 two-phase ("Removing A Station"). Releasing a binding (D27's slice 1: the admin API's release, `binding_released` and
-the checkpoint's `pendingReleases`) needs `PORTAL_ADMIN_CLIENT_ID` (below). `GET /api/me` answers the browser session
-only, with no field for it; the token route `GET /api/v1/me` is unchanged.
+the checkpoint's `pendingReleases`) needs `PORTAL_ADMIN_CLIENT_ID` (below). `GET /api/me` no longer carries
+`delegatedHostWork`; the token route `GET /api/v1/me` is unchanged.
 
 Delegated host work (D29) is always on (since 2026-12-04). The old `DELEGATED_HOST_WORK` is ignored; the Portal logs one
 line if it is set.
@@ -667,20 +667,22 @@ Portal's API audience exactly (`https://dev.agora.build` on dev). Set it up in t
   final report, so its place is free from the moment of the revoke, for a creation and for renewing an expired
   integration alike.
 - **Admins.** Agora.Build admins act on the admin site (`https://admin.agora.build`, dev
-  `https://admin.dev.agora.build`; [D26](integrations.md#334-the-admin-site-d26)), which calls Auth (and, to release an R9
-  binding, the Portal's admin API, "The Admin API" under "Routes"), never in the Portal. In the Portal an admin is just
-  another account: every listing shows an account its own integrations and those on custom Stations it owns, another
-  account's integration on the built-in Station is 404 for everyone but its owner, and Auth refuses the Portal's
+  `https://admin.dev.agora.build`; [D26](integrations.md#334-the-admin-site-d26)), which calls Auth (and, to release an
+  R9 binding, the Portal's admin API, "The Admin API" under "Routes"), never in the Portal. In the Portal an admin is
+  just another account: every listing shows an account its own integrations and those on custom Stations it owns,
+  another account's integration on the built-in Station is 404 for everyone but its owner, and Auth refuses the Portal's
   management calls that act across accounts. Their changes reach the Portal through Auth's change feed (see "Admin
-  Changes From Auth"). The Portal also keeps each built-in Station's `admins` from Auth's built-in listing
-  (`GET /manage/v1/built-in-stations`), but only to check the admin API's tokens (D27, "The Admin API"
-  under "Routes"). A listing without `admins` (an Auth from before D27) leaves the Station with none, and an account's own
-  listing never changes them.
+  Changes From Auth"). The Portal also keeps each built-in Station's `admins` from Auth's built-in listing (`GET
+  /manage/v1/built-in-stations`), but only to check the admin API's tokens (D27, "The Admin API" under "Routes"). A
+  listing without `admins` (an Auth from before D27) leaves the Station with none, and an account's own listing never
+  changes them.
 - **The mailbox notice.** Where Astation shows the built-in Station's trust notice, it adds: "On the built-in Station,
   Agora.Build's server stores the sealed messages your hosts send each other for up to 24 hours. It can't read or change
   them. It can see which of your hosts exchange messages, and when, but not what they say." It describes the built-in
-  Station's host-to-host mailbox ([D29](integrations.md#311-delegated-host-work-d29), Atem's design II.4.3). The Portal
-  stores no mailbox message and shows this text nowhere itself. It is about the built-in Station only.
+  Station's host-to-host mailbox ([D29](integrations.md#311-delegated-host-work-d29), Atem's design II.4.3), which is
+  not built yet: it arrives with Astation's and Atem's Part II (host senders) work, and the notice describes behaviour
+  nothing has until then. The Portal stores no mailbox message and shows this text nowhere itself. It is about the
+  built-in Station only.
 - **Reports and feed** use the same routes as any Station. Its report token's `sub` is its own `s-` client ID (it has no
   owner): the Portal accepts such a token only when `client_id` equals `sub`, `sub` is `s-` and 26 lower-case Crockford
   base32 characters, and the scope includes `station.report`. It reaches only the two report routes (403 elsewhere) and
@@ -808,10 +810,10 @@ integration's Station refuses still-valid tokens and closes open sessions at onc
 
 #### Account Availability
 
-The Portal applies Auth's account-level entries in Auth's order, never
-by the entries' times (Auth's nodes' clocks may disagree). It keeps each account's availability in `account_availability`
-(an account with no row is enabled, or doesn't exist), tells each active built-in Station, and says on the Station's
-checkpoint whether its view is complete. The one row of `auth_change_feed` says how it follows them:
+The Portal applies Auth's account-level entries in Auth's order, never by the entries' times (Auth's nodes' clocks may
+disagree). It keeps each account's availability in `account_availability` (an account with no row is enabled, or doesn't
+exist), tells each active built-in Station, and says on the Station's checkpoint whether its view is complete. The one
+row of `auth_change_feed` says how it follows them:
 
 | `accounts_mode` | When | An account-level entry |
 | --- | --- | --- |
@@ -833,8 +835,8 @@ checkpoint whether its view is complete. The one row of `auth_change_feed` says 
      `account_enabled` change. The Stations hear only the differences, never the feed's history again;
   2. replaces the applied entries with the rebuild's, so that `live` skips exactly what the rebuild applied;
   3. if the rebuild applied an `accounts_baseline`, records it, makes the view complete and gives each Station one
-     `accounts_baseline` change. Without a baseline (Auth has not written one yet) the view stays
-     incomplete until a baseline is applied live;
+     `accounts_baseline` change. Without a baseline (Auth has not written one yet) the view stays incomplete until a
+     baseline is applied live;
   4. sets `live`.
 
   A failure rolls it all back and the next read does it. Several replicas may do it at once: the event lock lets the
@@ -844,9 +846,9 @@ checkpoint whether its view is complete. The one row of `auth_change_feed` says 
 - **Complete** means `account_baseline.complete`, which is the checkpoint's `accounts.complete`: the Portal is `live` and
   has applied an `accounts_baseline` in order, so an account missing from the disabled list is enabled. Every start-over
   and every move to `waiting` makes it false again, and the recorded baseline stays.
-- **`accounts_incomplete`.** Each time the view goes from complete to not complete (a start-over or a
-  move to `waiting`) each active built-in Station gets one `accounts_incomplete` change, in the same transaction. It
-  means: from here the Portal's view is not complete; the next `accounts_baseline` change says it is again.
+- **`accounts_incomplete`.** Each time the view goes from complete to not complete (a start-over or a move to `waiting`)
+  each active built-in Station gets one `accounts_incomplete` change, in the same transaction. It means: from here the
+  Portal's view is not complete; the next `accounts_baseline` change says it is again.
 - **The epoch fence.** A read pass applies account-level entries, and saves Auth's cursor, only in the epoch it began
   in. A pass still running when a start-over raises the epoch (a reset, another replica's first start, a `cursor_ahead`
   or the older-image guard) stops with `Auth change pass superseded by a reset: read again.` without applying or saving
@@ -874,10 +876,10 @@ checkpoint whether its view is complete. The one row of `auth_change_feed` says 
 - **The older-image guard.** A Portal image from before migration 006 reads Auth's feed too, skips the account-level
   entries without applying them, and saves its cursor past them; it writes `auth_change_feed.cursor` alone. This image
   writes the same value to `accounts_cursor` every time it writes the cursor, so a cursor that differs from its copy was
-  moved by an older image. The next read logs `Auth change feed cursor was moved by an older Portal
-  image: account availability rebuilds.` and starts over, so the built-in Stations get `accounts_incomplete` if the view
-  was complete, and the rebuild ends as Auth's feed says. Never run such an image next to this one ("Rolling Back, And
-  After Restoring Auth").
+  moved by an older image. The next read logs `Auth change feed cursor was moved by an older Portal image: account
+  availability rebuilds.` and starts over, so the built-in Stations get `accounts_incomplete` if the view was complete,
+  and the rebuild ends as Auth's feed says. Never run such an image next to this one ("Rolling Back, And After Restoring
+  Auth").
 - **Log lines.** Besides the WAITING line, the older-image line and the superseded line, the Portal says how its view
   changes in counts only, never naming an account: `Account availability rebuilt: <n> accounts changed.` (`1 account`
   for one) when it adopts a rebuild that changed an account (`Account availability rebuilt: <n> accounts changed;
@@ -885,16 +887,17 @@ checkpoint whether its view is complete. The one row of `auth_change_feed` says 
   nothing), `Account availability complete.` when a baseline applied live completes it, and `Account availability
   incomplete: rebuilding.` or `Account availability incomplete: waiting.` when the built-in Stations are told the view is
   no longer complete.
-- **Auth rolled back to an image from before D29's account entries.** Such an Auth writes no account entry when an admin
-  disables an account (only the per-integration entries, which the Portal follows as pauses), so the Portal stays
-  complete with that account missing from the disabled list, and a Station treats it as enabled. Don't roll Auth back to
-  such an image while this Portal runs ("Rolling Back, And After Restoring Auth").
+- **Auth running without D29's account entries.** An Auth image from before its always-on change (which still reads
+  `AUTH_DELEGATED_HOST_WORK`) that runs without it set writes no account entry when an admin disables an account (only
+  the per-integration entries, which the Portal follows as pauses), so the Portal stays complete with that account
+  missing from the disabled list, and a Station treats it as enabled until Auth writes entries again ("Rolling Back, And
+  After Restoring Auth").
 
 #### Resetting The Portal's Auth Cursor
 
-A reset makes the Portal read Auth's whole feed again from its first entry. Changes it already applied are recognised and
-skipped, so reading again is safe. It also starts account availability over (a rebuild, above). Run
-this on the Portal's database:
+A reset makes the Portal read Auth's whole feed again from its first entry. Changes it already applied are recognised
+and skipped, so reading again is safe. It also starts account availability over (a rebuild, above). Run this on the
+Portal's database:
 
 ```sql
 UPDATE auth_change_feed SET cursor = NULL, accounts_cursor = NULL, accounts_epoch = accounts_epoch + 1;
@@ -903,17 +906,17 @@ UPDATE auth_change_feed SET cursor = NULL, accounts_cursor = NULL, accounts_epoc
 - **No replica needs stopping.** Raising the epoch fences any read that began before it: it applies no account entry and
   saves no cursor (`Auth change pass superseded by a reset: read again.`), and the next read starts over. Emptying
   `accounts_cursor` with the cursor keeps the reset from being taken for an older image's write (the older-image guard).
-  The older plain forms (`UPDATE auth_change_feed SET cursor = NULL;`, and the same with
-  the epoch raised but `accounts_cursor` left alone) still work, but a read already in flight can undo the cursor-only
-  form by saving its cursor again, and either old form logs the older-image line once.
+  The older plain forms (`UPDATE auth_change_feed SET cursor = NULL;`, and the same with the epoch raised but
+  `accounts_cursor` left alone) still work, but a read already in flight can undo the cursor-only form by saving its
+  cursor again, and either old form logs the older-image line once.
 - **When it is needed.**
   - The log has the WAITING line.
   - After migration 006 ran on a Portal that had already read Auth's feed: it starts in `waiting`.
   - After any window with mixed Auth versions, and after a restore of Auth the Portal could not detect (above).
-- **To check it,** once the reader has caught up (the log has no `Auth change feed read failed` line):
-  `SELECT accounts_mode, accounts_epoch, accounts_incomplete_owed FROM auth_change_feed;` says `live`, a new epoch and `f`,
-  and `SELECT complete FROM account_baseline;` says `t` once the Portal has applied an Auth baseline. `f`, or no row, means
-  the view is incomplete (Auth has not started since): the right answer until Auth writes one.
+- **To check it,** once the reader has caught up (the log has no `Auth change feed read failed` line): `SELECT
+  accounts_mode, accounts_epoch, accounts_incomplete_owed FROM auth_change_feed;` says `live`, a new epoch and `f`, and
+  `SELECT complete FROM account_baseline;` says `t` once the Portal has applied an Auth baseline. `f`, or no row, means
+  the view is incomplete (Auth has not written a baseline yet): the right answer until Auth writes one.
 
 #### Rolling Out Admin Changes (Dev First)
 
@@ -951,16 +954,15 @@ approval.
    admin's pause on the admin site shows in the Station's feed within seconds, the owner sees "Paused by Agora.Build"
    with no Resume, the admin's lift and revocation follow, and so do disabling and enabling the owner's account.
 
-Alert on the reader's log lines `Auth change feed read failed`, `Auth change not applied` and, once Auth D26 runs,
-`Auth change feed not available yet`. While the reader is stalled an admin's change holds at Auth, which issues the
+Alert on the reader's log lines `Auth change feed read failed`, `Auth change not applied` and, once Auth D26 runs, `Auth
+change feed not available yet`. While the reader is stalled an admin's change holds at Auth, which issues the
 integration no new token, but the Station is not told: an admin's pause is then enforced only by token expiry (at most
-300 seconds). Also alert on `Account availability waits for Auth's change feed…`: until an
-operator resets the cursor, the Portal follows no account change and the built-in Station's view is incomplete. While it
-waits the line comes with every read that skips an account entry and otherwise about once an hour, so an alert that looks
-back over more than an hour (65 minutes, say) always finds it. Alert as well on `Auth change feed cursor was moved by an
-older Portal image` (an image from before migration 006 is running: "Rolling Back, And After Restoring Auth"). `Auth change
-pass superseded by a reset: read again.` can follow any start-over, not only a reset, and is
-not a failure: don't alert on it.
+300 seconds). Also alert on `Account availability waits for Auth's change feed…`: until an operator resets the cursor,
+the Portal follows no account change and the built-in Station's view is incomplete. While it waits the line comes with
+every read that skips an account entry and otherwise about once an hour, so an alert that looks back over more than an
+hour (65 minutes, say) always finds it. Alert as well on `Auth change feed cursor was moved by an older Portal image`
+(an image from before migration 006 is running: "Rolling Back, And After Restoring Auth"). `Auth change pass superseded
+by a reset: read again.` can follow any start-over, not only a reset, and is not a failure: don't alert on it.
 
 Pauses an admin made through the D24 Portal's admin views, before Auth's migration 009, are not locks in the Portal
 either: Auth recorded nobody as their pauser, so `paused_by` is NULL and the owner may resume them. Pause again on the
@@ -1023,34 +1025,35 @@ Portal keep working.
   the Station out of the owner's list and of the directory (Astation sees it vanish, with no `removed` entry), refuses
   its report client (403: the Station's "403 stop" in "For Station Builders", where it holds its reports and raises an
   alert) and neither completes nor removes it: its integrations stay `revoking` and the Station stays `removing`,
-  holding its origin, until a newer image runs again. So before rolling back, make sure nobody begins a removal (the
-  account page's Remove Station), and wait until `SELECT count(*) FROM stations WHERE status = 'removing';` is 0. Each
-  removal begun completes at the first hourly check at or after 26 hours from its begin, so the wait is up to about 27
-  hours after the last begin; the log says `Station removal completed` for each. If the rollback can't wait, the
-  operator sees what the older image does above. After rolling forward, the first check, once the first sync with Auth
-  is done, completes each removing Station whose integrations are all revoked or whose removal began 26 hours ago, with
-  its flags. A Station that Auth ended itself in the meantime (its own rollback, in its `deploy/DEPLOY.md`) is completed
-  by that check as well, once its integrations are all revoked or 26 hours have passed (Auth answers 204 to `system` for
-  a Station it has removed; if the completion and the one-step `DELETE` both answer 404, Auth has it no more, and the
-  Portal completes it), or sooner by its owner's next listing, as `auth_removed`; a member's listing leaves it alone.
-  The flags of integrations pending host revocation stay; an older image shows none, and its native revoke of a revoked
-  integration changes nothing. After rolling forward, `SELECT id FROM integrations WHERE pending_host_revocation;` lists
-  them, and the views show them again.
-- **Rolling back past migration 007** (D27's slice 1) leaves its tables and column in place, which an older image ignores,
-  but an older image does not know releases. Release no more bindings on the admin site first, and wait until
-  `SELECT count(*) FROM binding_releases WHERE state = 'pending';` is 0: each pending release is settled by its Station's
-  next report for that binding. An older image serves a recorded
-  `binding_released` change without `account`, `releaseId` or `binding`, with the reason masked as `agora_build` (this image
-  stores the change marked as an admin's, so the older image's generic rule hides the admin's reason too), sends no
-  `pendingReleases` and settles nothing: a binding report it records moves `station_bindings` on and leaves every release
-  pending. After rolling forward, find the releases left pending although the binding moved on with:
-  `SELECT r.release_id FROM binding_releases r JOIN station_bindings b USING (station_id, r9_account_id, genesis_hash) WHERE r.state = 'pending' AND b.version > r.version;`
-  Such a release was not necessarily refused: the Station may have applied it while the older image ran. The Portal settles
-  it only when the Station next sends a `binding_changed` for that binding with a higher version than the binding's now (a
-  report with the same or a lower version settles nothing), so until then it stays `pending` on the admin site and in the
-  checkpoint's `pendingReleases`. To tell what happened, compare the binding's row (`b.binding_state`, `b.binding_id`,
-  `b.account_id`, `b.version`) with the release's and with what the Station itself reports for that binding: `released`
-  with the release's `binding_id` and `account_id` is an applied release, anything else a superseded one.
+  holding its origin, until a newer image runs again. So before rolling back, wait until `SELECT count(*) FROM stations
+  WHERE status = 'removing';` is 0 (a removal begun meanwhile only extends the wait). Each removal begun completes at
+  the first hourly check at or after 26 hours from its begin, so the wait is up to about 27 hours after the last begin;
+  the log says `Station removal completed` for each. If the rollback can't wait, the operator sees what the older image
+  does above. After rolling forward, the first check, once the first sync with Auth is done, completes each removing
+  Station whose integrations are all revoked or whose removal began 26 hours ago, with its flags. A Station that Auth
+  ended itself in the meantime (its own rollback, in its `deploy/DEPLOY.md`) is completed by that check as well, once
+  its integrations are all revoked or 26 hours have passed (Auth answers 204 to `system` for a Station it has removed;
+  if the completion and the one-step `DELETE` both answer 404, Auth has it no more, and the Portal completes it), or
+  sooner by its owner's next listing, as `auth_removed`; a member's listing leaves it alone. The flags of integrations
+  pending host revocation stay; an older image shows none, and its native revoke of a revoked integration changes
+  nothing. After rolling forward, `SELECT id FROM integrations WHERE pending_host_revocation;` lists them, and the views
+  show them again.
+- **Rolling back past migration 007** (D27's slice 1) leaves its tables and column in place, which an older image
+  ignores, but an older image does not know releases. Release no more bindings on the admin site first, and wait until
+  `SELECT count(*) FROM binding_releases WHERE state = 'pending';` is 0: each pending release is settled by its
+  Station's next report for that binding. An older image serves a recorded `binding_released` change without `account`,
+  `releaseId` or `binding`, with the reason masked as `agora_build` (this image stores the change marked as an admin's,
+  so the older image's generic rule hides the admin's reason too), sends no `pendingReleases` and settles nothing: a
+  binding report it records moves `station_bindings` on and leaves every release pending. After rolling forward, find
+  the releases left pending although the binding moved on with: `SELECT r.release_id FROM binding_releases r JOIN
+  station_bindings b USING (station_id, r9_account_id, genesis_hash) WHERE r.state = 'pending' AND b.version >
+  r.version;` Such a release was not necessarily refused: the Station may have applied it while the older image ran. The
+  Portal settles it only when the Station next sends a `binding_changed` for that binding with a higher version than the
+  binding's now (a report with the same or a lower version settles nothing), so until then it stays `pending` on the
+  admin site and in the checkpoint's `pendingReleases`. To tell what happened, compare the binding's row
+  (`b.binding_state`, `b.binding_id`, `b.account_id`, `b.version`) with the release's and with what the Station itself
+  reports for that binding: `released` with the release's `binding_id` and `account_id` is an applied release, anything
+  else a superseded one.
 
 #### Known Phase A Limits
 
@@ -1059,8 +1062,6 @@ Portal keep working.
   from it is enabled reads the checkpoint, whose `accounts.complete` says so. Accounts disabled before Auth recorded
   account entries are covered by Auth's baseline, once the Portal has applied it ("Account Availability"). Until Auth
   has written a baseline the checkpoint says `accounts.complete` is `false` and a Station fails closed.
-- The Portal sends `interruptRunning` to Auth only when it is `true`; an unticked revoke sends what it always sent, and
-  Auth records a missing choice as `false`.
 
 ### Removing A Station
 
@@ -1070,18 +1071,18 @@ removed). It is two-phase ([D29](integrations.md#311-delegated-host-work-d29); A
 
 1. **The begin.** Auth begins it (`POST /manage/v1/stations/<id>/removal`): its integrations are revoked (reason
    `station_removed`, no interrupt) and its report client stays. The Portal then marks the Station `removing`, dated
-   (`removal_started_at`), revokes its integrations as an indirect revocation (one still awaiting approval goes straight to
-   `revoked`, the others to `revoking`, no interrupt), records `station_removing` (the Portal's own record, which names the
-   integrations still revoking; never a change on the Station's feed) and pushes the Station. The answer is
-   `{ "removed": false, "removing": true, "completeBy": … }`, `completeBy` 26 hours after the begin. A Station with nothing
-   left to pass on (every integration on it revoked) is completed in the same call, and the answer is `{ "removed": true }`.
-   Removing a removing Station again answers the same, with the same `completeBy`, and doesn't ask Auth to begin it again; if
-   its removal is due, the repeat retries the completion instead. If Auth has the Station removing but the Portal missed the
-   begin (the owner's request failed after Auth answered), the next listing that names it begins the Portal's part as the
-   system, dated then (so its 26 hours run from then); a Station Auth lists as removing that the Portal doesn't know yet is
-   added first, and begun the same way. The account page's Remove Station says the Station first passes
-   the revocations to the owner's hosts and is then removed, within about a day; once begun the page says "Removal
-   started.", and the Station shows as removing, with no actions.
+   (`removal_started_at`), revokes its integrations as an indirect revocation (one still awaiting approval goes straight
+   to `revoked`, the others to `revoking`, no interrupt), records `station_removing` (the Portal's own record, which
+   names the integrations still revoking; never a change on the Station's feed) and pushes the Station. The answer is `{
+   "removed": false, "removing": true, "completeBy": … }`, `completeBy` 26 hours after the begin. A Station with nothing
+   left to pass on (every integration on it revoked) is completed in the same call, and the answer is `{ "removed": true
+   }`. Removing a removing Station again answers the same, with the same `completeBy`, and doesn't ask Auth to begin it
+   again; if its removal is due, the repeat retries the completion instead. If Auth has the Station removing but the
+   Portal missed the begin (the owner's request failed after Auth answered), the next listing that names it begins the
+   Portal's part as the system, dated then (so its 26 hours run from then); a Station Auth lists as removing that the
+   Portal doesn't know yet is added first, and begun the same way. The account page's Remove Station says the Station
+   first passes the revocations to the owner's hosts and is then removed, within about a day; once begun the page says
+   "Removal started.", and the Station shows as removing, with no actions.
 2. **While removing.** The Station reads its feed and reports with its report client, as an active Station does (unless its
    owner's account is disabled, which stops its tokens): it learns of the removal from its integrations'
    `integration_revoked` changes, issues and serves their revocation records and sends `revocation_applied` and the final
@@ -1110,17 +1111,13 @@ removed). It is two-phase ([D29](integrations.md#311-delegated-host-work-d29); A
 
    Two replicas complete a removal once. An Auth refusal, or an Auth that can't be reached, leaves the Station removing,
    logged (`Station removal not completed: Auth <code>.`), and the next check tries again. A Station that Auth removed
-   already (in its own rollback, say) is completed by the hourly check, once its integrations are all revoked or `completeBy`
-   has passed (Auth answers 204 to `system` for a Station it has removed), or sooner by the owner's next listing, as
-   `auth_removed`. If Auth answers 404 to the completion (it has no such Station any more), the Portal removes the
-   Station with Auth's one-step `DELETE`, named as its owner; if that answers 404 too, Auth has the Station no more, and the
-   Portal completes it. The completion needs nothing of the Station, so a Station that reports nothing (its owner's account
-   disabled meanwhile, say, which stops its tokens) is still removed at the first check at or after `completeBy`.
-
-**A removal already begun is never cut short.** A removing Station shows as removing on the account page and in the
-directory, refuses what a removing Station refuses, still reads its feed and reports, and a repeat remove still answers
-`removing`. Its removal completes, flagging what a host may hold as below: after a `revoked` report without a
-`reportId`, by the hourly check, or at the first check at or after 26 hours.
+   already (in its own rollback, say) is completed by the hourly check, once its integrations are all revoked or
+   `completeBy` has passed (Auth answers 204 to `system` for a Station it has removed), or sooner by the owner's next
+   listing, as `auth_removed`. If Auth answers 404 to the completion (it has no such Station any more), the Portal
+   removes the Station with Auth's one-step `DELETE`, named as its owner; if that answers 404 too, Auth has the Station
+   no more, and the Portal completes it. The completion needs nothing of the Station, so a Station that reports nothing
+   (its owner's account disabled meanwhile, say, which stops its tokens) is still removed at the first check at or after
+   `completeBy`.
 
 The log says how a removal ended, as counts: `Station removal completed: every integration revoked.`, `Station removal
 completed after 26 hours: <n> integrations pending host revocation.`, `Station removal completed: Auth has it removed;
@@ -1132,28 +1129,26 @@ Auth's word logs `Station removal begun in Portal: Auth has it removing.`, and a
 Stations logs `Station removals not checked: <code>.`
 
 **Pending host revocation.** An integration whose revocation may not have reached every host is `revoked` with
-`pending_host_revocation`. It is set at the completion of a removal and whenever a Station is gone
-without the two phases: Auth no longer lists it, another Station took its origin, or it was removed in one step because
-Auth answered the begin 404. Each time it is set on an integration that has an R9 service (`r9_svc`, set by its
-approval: one never approved has none, so no host holds it) and either wasn't revoked yet (no final report came) or was
-revoked with a `deadline_passed` final that still names a host with no confirmation. Confirmations that came after the
-final count, received on any Portal replica; a final that accounts for every host (`all_applied`, or `deadline_passed`
-with each named host confirmed since) needs no flag. Agreed with Astation on Portal #41
+`pending_host_revocation`. It is set at the completion of a removal and whenever a Station is gone without the two
+phases: Auth no longer lists it, another Station took its origin, or it was removed in one step because Auth answered
+the begin 404. Each time it is set on an integration that has an R9 service (`r9_svc`, set by its approval: one never
+approved has none, so no host holds it) and either wasn't revoked yet (no final report came) or was revoked with a
+`deadline_passed` final that still names a host with no confirmation. Confirmations that came after the final count,
+received on any Portal replica; a final that accounts for every host (`all_applied`, or `deadline_passed` with each
+named host confirmed since) needs no flag. Agreed with Astation on Portal #41
 ([7213808741](https://github.com/Agora-Build/Portal/issues/41#issuecomment-7213808741)). Its view says
-`pendingHostRevocation: true` (the lists, `GET /api/v1/integrations` included), and the account page
-says "Revoked; your hosts weren't all told. Revoke it from Astation to make sure." Astation offers its owner a native
-`revoke`, and its call, `POST /api/v1/integrations/<id>/revoke` `{ interruptRunning }` (the native route, the integration's
-owner only), on a pending integration answers 200, clears the flag once and records `integration_revoked_natively` (the
-owner, Astation's `clientId` and the choice); with `interruptRunning: true` the integration's `interruptRunning` becomes true
+`pendingHostRevocation: true` (the lists, `GET /api/v1/integrations` included), and the account page says "Revoked; your
+hosts weren't all told. Revoke it from Astation to make sure." Astation offers its owner a native `revoke`, and its
+call, `POST /api/v1/integrations/<id>/revoke` `{ interruptRunning }` (the native route, the integration's owner only),
+on a pending integration answers 200, clears the flag once and records `integration_revoked_natively` (the owner,
+Astation's `clientId` and the choice); with `interruptRunning: true` the integration's `interruptRunning` becomes true
 too. It asks nothing of Auth and pushes nothing, since the Station is gone. The browser's revoke leaves the flag.
 
-**Rollout.** Never leave a replica from before migration 008 running next to this image: it doesn't know `removing`. A
-Station Auth has no record of answers the begin 404, so it is removed in one step (Auth removes it and revokes its
-report client at once, so it never reads its integrations' revocations) and what a host may hold is flagged, though the
-remove dialog describes the two phases. If Auth answers 404 to the completion, the Portal falls back to the one-step
-`DELETE` named as the Station's owner; if that account is disabled Auth refuses it (400), and the Station stays
-removing, logged and tried again at each check. Auth's `deploy/DEPLOY.md` has its own rollback. Rolling back past
-migration 008 is in "Rolling Back, And After Restoring Auth".
+**Rollout.** Never leave a replica from before migration 008 running next to this image: it doesn't know `removing`. If
+Auth answers 404 to the begin or to the completion (it has no such Station), the Portal removes the Station in one step
+with the one-step `DELETE` named as its owner, and flags what a host may hold; if that account is disabled Auth refuses
+it (400), and the Station stays removing, logged and tried again at each check. Auth's `deploy/DEPLOY.md` has its own
+rollback. Rolling back past migration 008 is in "Rolling Back, And After Restoring Auth".
 
 ### Routes
 
@@ -1245,8 +1240,8 @@ the Portal has one, `"code"` (and for a failed proof, `"reason"`).
   `interruptRunning`, `stationRemoved: true` when its Station has been removed (the account page then offers no
   Interrupt running tasks), and `pendingHostRevocation: true` when its Station couldn't confirm the revocation on every
   host ("Removing A Station").
-- **The Station's two revocation reports** (D29 Phase B). `POST /api/v1/stations/reports` also takes
-  these, each with a `reportId`; when to send them is in "For Station Builders":
+- **The Station's two revocation reports** (D29 Phase B). `POST /api/v1/stations/reports` also takes these, each with a
+  `reportId`; when to send them is in "For Station Builders":
   - `{ "integrationId", "state": "revocation_applied", "reportId", "host", "recordId" }`: the host `host` has applied the
     revocation, as the record `recordId` says;
   - `{ "integrationId", "state": "revoked", "reportId", "outcome", "pendingHosts" }`: the final report. `outcome` is
@@ -1285,8 +1280,8 @@ the Portal has one, `"code"` (and for a failed proof, `"reason"`).
   - An integration of another Station, or an unknown one, is 404, as for any report. A refused report records no id.
   - The `reportId` is looked up before the integration, so an id already used for another integration is 409
     `report_id_reused`, not 404.
-- **The counts the views show.** A revoking or revoked integration's view has, wherever it has
-  `revokedAt`, `revocation: { appliedHosts, outcome, unconfirmedHosts }`.
+- **The counts the views show.** A revoking or revoked integration's view has, wherever it has `revokedAt`, `revocation:
+  { appliedHosts, outcome, unconfirmedHosts }`.
   - `appliedHosts` is the number of hosts recorded;
   - `outcome` is the final outcome, or `null` until there is one;
   - `unconfirmedHosts` is, with `deadline_passed`, the number of `pendingHosts` not recorded since, else `null`.
@@ -1452,14 +1447,14 @@ the Portal has one, `"code"` (and for a failed proof, `"reason"`).
     `complete` is `true` only on the last page of a list that is not stale. Anything else, a failed page too, is
     incomplete and must not remove a destination or a verifier you already reviewed. Any other refusal from Auth is the
     error the browser's list gives.
-- **The browser's list** `GET /api/stations` also answers `notices`: the account's refused binding
-  attempts of the last 30 days, the 50 newest, newest first, each `{ kind: "binding_attempt", accountId, genesisHash,
-  reason, attemptedAt }` with `accountId` the R9 account, never the other Agora.Build account. The page shows each as a
-  line above the Stations. It ignores `limit` and `cursor`, which are the directory's. A removing Station in it has
-  `status: "removing"`, `removalStartedAt`, `completeBy`, `integrationsEnabled: false` and `removalProgress`
-  `{ done, total }`: of the integrations its removal waits for (those still revoking when it began), how many are revoked
-  now; its owner counts them all, a member only its own. The page shows "Removing: passing the revocations to your hosts
-  (n of m done)" and no actions.
+- **The browser's list** `GET /api/stations` also answers `notices`: the account's refused binding attempts of the last
+  30 days, the 50 newest, newest first, each `{ kind: "binding_attempt", accountId, genesisHash, reason, attemptedAt }`
+  with `accountId` the R9 account, never the other Agora.Build account. The page shows each as a line above the
+  Stations. It ignores `limit` and `cursor`, which are the directory's. A removing Station in it has `status:
+  "removing"`, `removalStartedAt`, `completeBy`, `integrationsEnabled: false` and `removalProgress` `{ done, total }`:
+  of the integrations its removal waits for (those still revoking when it began), how many are revoked now; its owner
+  counts them all, a member only its own. The page shows "Removing: passing the revocations to your hosts (n of m done)"
+  and no actions.
 
   ```json example:notices
   {
@@ -1494,9 +1489,8 @@ the Portal has one, `"code"` (and for a failed proof, `"reason"`).
   are in "For Station Builders". A `cursor` sent beside it is checked and then ignored: a malformed one is still 400
   `cursor` ("Send the cursor as a whole number of at least 0."), and 409 `cursor_ahead` does not apply, since a
   checkpoint is at the Station's own newest change.
-- **The built-in Station's two binding reports.** `POST /api/v1/stations/reports` also takes these,
-  each with a `reportId`; what they mean and when to send them is in "For Station Builders". Neither names an
-  integration:
+- **The built-in Station's two binding reports.** `POST /api/v1/stations/reports` also takes these, each with a
+  `reportId`; what they mean and when to send them is in "For Station Builders". Neither names an integration:
   - `{ "state": "binding_changed", "reportId", "account", "accountId", "genesisHash", "bindingId", "version",
     "bindingState" }`, with `bindingState` `bound`, `unbound` or `released`;
   - `{ "state": "binding_attempt", "reportId", "account", "accountId", "genesisHash", "reason", "attemptedAt" }`, with
@@ -1545,19 +1539,20 @@ the Portal has one, `"code"` (and for a failed proof, `"reason"`).
 - **Errors** are `{ "error", "code" }`, checked in this order (the `auth_time` checks of `token` come after
   `insufficient_scope`):
 
-  | Code | Status | Refused when |
-  | --- | --- | --- |
-  | `token` | 401 | no bearer token, or one that fails the usual checks, names no account as `sub`, or has no `auth_time` that is a whole number of seconds (0 or more) or one more than 30 s ahead of the Portal's clock (`WWW-Authenticate: Bearer error="invalid_token"`) |
-  | `insufficient_scope` | 403 | `client_id` isn't `PORTAL_ADMIN_CLIENT_ID`, `scope` lacks `portal.admin`, or `acr` isn't `urn:agora:mfa` |
-  | `not_admin` | 403 | `sub` isn't an admin |
-  | `mfa_required` | 401 | `auth_time` is more than 900 s old for a `GET`, or 300 s for a change (`WWW-Authenticate: Bearer error="insufficient_user_authentication", …, max_age=900` or `300`, RFC 9470): sign in again with a passkey |
-  | `rate_limited` | 429 | over the admin's limit (`Retry-After: 60`) |
-  | `unavailable` | 503 | Auth's keys can't be reached, or the Portal database fails at any point on an admin route, even after the Portal has started: never a 500, and the log names only the error's plain code, or `error` |
-  | `not_found` | 404 | no such admin route |
+  | Code | Status | Refused when | | --- | --- | --- | | `token` | 401 | no bearer token, or one that fails the usual
+  checks, names no account as `sub`, or has no `auth_time` that is a whole number of seconds (0 or more) or one more
+  than 30 s ahead of the Portal's clock (`WWW-Authenticate: Bearer error="invalid_token"`) | | `insufficient_scope` |
+  403 | `client_id` isn't `PORTAL_ADMIN_CLIENT_ID`, `scope` lacks `portal.admin`, or `acr` isn't `urn:agora:mfa` | |
+  `not_admin` | 403 | `sub` isn't an admin | | `mfa_required` | 401 | `auth_time` is more than 900 s old for a `GET`, or
+  300 s for a change (`WWW-Authenticate: Bearer error="insufficient_user_authentication", …, max_age=900` or `300`, RFC
+  9470): sign in again with a passkey | | `rate_limited` | 429 | over the admin's limit (`Retry-After: 60`) | |
+  `unavailable` | 503 | Auth's keys can't be reached, or the Portal database fails at any point on an admin route, even
+  after the Portal has started: never a 500, and the log names only the error's plain code, or `error` | | `not_found` |
+  404 | no such admin route |
 
-Three routes release a built-in Station's R9 binding (D29's release, Atem's design
-III.5), for a person whose Agora.Build account is lost, so that a new owner can bind it. A release changes the built-in
-Station's service only, never R9 state:
+Three routes release a built-in Station's R9 binding (D29's release, Atem's design III.5), for a person whose
+Agora.Build account is lost, so that a new owner can bind it. A release changes the built-in Station's service only,
+never R9 state:
 
 | Route | What |
 | --- | --- |
@@ -1682,11 +1677,10 @@ Station's service only, never R9 state:
   feed change, so a row left `started` (the process died, or the database could not be written to) means nothing was
   released.
 
-Apps and Stations that send an access token use `/api/v1/` only: a bearer
-token on the unversioned `/api/...` path gets 404 naming the `/api/v1` path.
-Browser routes use `/api/...` with the cookie and do not accept tokens, except
-that the browser may also read `GET /api/v1/integrations` (and `GET /api/v1/stations`,
-which with a cookie and no token answers the browser's list, not the directory).
+Apps and Stations that send an access token use `/api/v1/` only: a bearer token on the unversioned `/api/...` path gets
+404 naming the `/api/v1` path. Browser routes use `/api/...` with the cookie and do not accept tokens, except that the
+browser may also read `GET /api/v1/integrations` (and `GET /api/v1/stations`, which with a cookie and no token answers
+the browser's list, not the directory).
 
 Create takes a name of 1 to 80 characters, scopes from `agent.view`, `agent.prompt`, `agent.approve`, `agent.interrupt`,
 `agent.terminal`, `agent.launch`, `agent.message` and `agent.notify` (each at most once; `agent.view` is always added),
@@ -1752,14 +1746,12 @@ gone and can send nothing more: a two-phase removal completes at the first check
 removal, a listing that no longer has it, its origin taken by another Station) has what is still revoking revoked at
 once, each time with the integrations a host may hold flagged ("Removing A Station").
 
-The Portal never sets `ready` itself. Pause is allowed from `awaiting_approval`, `provisioning`,
-`waiting_for_host` and `ready` (not when expired); a report received while paused updates the state to return to.
-Revoking, unsharing a Station and removing a Station all set the affected integrations to `revoking` (an integration still
-awaiting approval goes straight to `revoked`), and so does the begin of a two-phase removal. A Station that a listing finds
-Auth no longer has, and a Station removed in one step, have every integration on it revoked at once.
-Expiry
-is shown as the state `expired` for anything not yet revoking; expired
-integrations cannot be approved, paused or resumed, but can be renewed, rotated
+The Portal never sets `ready` itself. Pause is allowed from `awaiting_approval`, `provisioning`, `waiting_for_host` and
+`ready` (not when expired); a report received while paused updates the state to return to. Revoking, unsharing a Station
+and removing a Station all set the affected integrations to `revoking` (an integration still awaiting approval goes
+straight to `revoked`), and so does the begin of a two-phase removal. A Station that a listing finds Auth no longer has,
+and a Station removed in one step, have every integration on it revoked at once. Expiry is shown as the state `expired`
+for anything not yet revoking; expired integrations cannot be approved, paused or resumed, but can be renewed, rotated
 or have their quota changed.
 
 A paused integration also says who paused it, `pausedBy`: `owner`, `station` (the custom Station's owner) or `admin`
@@ -1814,9 +1806,8 @@ The Station also reports how a revocation went, host by host ([D29](integrations
 B), so that the Portal can show how many hosts applied it. The two forms, their validation and the error codes are under
 "Routes"; this is when to send them and what to do with each answer, as agreed with Atem ([Atem PR
 #148](https://github.com/Agora-Build/Atem/pull/148), the acknowledgment ledger, now in
-[`designs/protocol/atem-client-bindings.md`
-§9](https://github.com/Agora-Build/Atem/blob/main/designs/protocol/atem-client-bindings.md#9-for-station-builders) on
-Atem's `main`). The built-in Station also sends two binding reports, which are described after the change feed ("The
+[`designs/protocol/atem-client-bindings.md` §9](https://github.com/Agora-Build/Atem/blob/main/designs/protocol/atem-client-bindings.md#9-for-station-builders)
+on Atem's `main`). The built-in Station also sends two binding reports, which are described after the change feed ("The
 built-in Station's binding reports").
 
 - **When to send each.**
@@ -1934,42 +1925,34 @@ integration has no token yet; trust it only from this authenticated feed.
 The current values in `integration` and `integrations` take precedence over a
 change's historical `state`.
 
-**Cursors.** A cursor is a whole number (send it as given). Event IDs are
-global and increase in commit order, so one Station's IDs have gaps; never
-treat them as a count. A cursor beyond this Station's latest event (for example
-after the Portal's database was restored from an older backup) is refused with
-409 `cursor_ahead`: read the feed again from `cursor=0`, whose snapshot is the
-current state, including pauses and revocations, and continue from there (or read the checkpoint
-instead: "The checkpoint", below). The
-cursor in a push nudge is only a hint; never store it. `kind` is one of `integration_created`,
-`integration_approved`, `integration_paused`, `integration_resumed`,
-`integration_revoked`, `integration_renewed`, `integration_settings_changed`,
-`integration_key_added`, `integration_reported` (the Station's own reports),
-`integration_reconciled` (the Portal caught up with a change made at Auth,
-such as a new expiry, quota or R9 binding, or an integration it had missed),
-and for the Station itself `station_registered`, `station_reconciled`,
-`member_added` and `member_removed`, which have no integration. New kinds may
-be added; a reader skips a kind it doesn't know, still acts on the `integration`
-it carries, if any, and moves the cursor on. Act on `state` and
+**Cursors.** A cursor is a whole number (send it as given). Event IDs are global and increase in commit order, so one
+Station's IDs have gaps; never treat them as a count. A cursor beyond this Station's latest event (for example after the
+Portal's database was restored from an older backup) is refused with 409 `cursor_ahead`: read the feed again from
+`cursor=0`, whose snapshot is the current state, including pauses and revocations, and continue from there (or read the
+checkpoint instead: "The checkpoint", below). The cursor in a push nudge is only a hint; never store it. `kind` is one
+of `integration_created`, `integration_approved`, `integration_paused`, `integration_resumed`, `integration_revoked`,
+`integration_renewed`, `integration_settings_changed`, `integration_key_added`, `integration_reported` (the Station's
+own reports), `integration_reconciled` (the Portal caught up with a change made at Auth, such as a new expiry, quota or
+R9 binding, or an integration it had missed), and for the Station itself `station_registered`, `station_reconciled`,
+`member_added` and `member_removed`, which have no integration. New kinds may be added; a reader skips a kind it doesn't
+know, still acts on the `integration` it carries, if any, and moves the cursor on. Act on `state` and
 `integration.state`, never on `kind` alone: some changes are only recorded and change nothing, such as an older
-`integration_resumed` that reaches the Portal after a newer pause: it comes with
-the integration's actual state, `paused`. A change Agora.Build made (an admin's, on the admin site) has the
-`reason` `agora_build`. Agora.Build disabling an integration's owner account reaches the Station as an Agora.Build
-pause (`integration_paused`, `state` `paused`; Auth issues the integration no token meanwhile), and enabling it again
-as Agora.Build's `integration_resumed`, after which `integration.state` is what it was before (still `paused` if its
-owner had paused it). As soon as an integration's `state` is `paused`,
-`revoking`, `revoked` or `expired`, refuse its still-valid tokens and close its
-open sessions and streams (that is API access only: for `expired`, see the notes
-on delegated host work below, where expiry doesn't stop work a host has already
-accepted); its tokens are never trusted past their 300-second lifetime anyway. A
-removed Station cannot read its feed any more (its report client is gone at
-Auth), so it never sees its own `station_removed`. A Station being removed keeps its report
-client and reads its feed and reports as before until its removal completes ("Removing A Station"), unless its owner's
-account is disabled, which stops its tokens. It learns that the removal began only from its integrations'
-`integration_revoked` changes (reason `station_removed`, `interruptRunning: false`; there is no new kind), and issues and
-serves their revocation records and sends `revocation_applied` and the final `revoked` as for any revocation. Its
-directory entry says `removing`, with `completeBy`. At the completion it is pushed once more, and its token is then
-refused (Auth's 401 `invalid_client`, the Portal's 403): that is its stop signal ("The push nudge", "The 403 stop").
+`integration_resumed` that reaches the Portal after a newer pause: it comes with the integration's actual state,
+`paused`. A change Agora.Build made (an admin's, on the admin site) has the `reason` `agora_build`. Agora.Build
+disabling an integration's owner account reaches the Station as an Agora.Build pause (`integration_paused`, `state`
+`paused`; Auth issues the integration no token meanwhile), and enabling it again as Agora.Build's `integration_resumed`,
+after which `integration.state` is what it was before (still `paused` if its owner had paused it). As soon as an
+integration's `state` is `paused`, `revoking`, `revoked` or `expired`, refuse its still-valid tokens and close its open
+sessions and streams (that is API access only: for `expired`, see the notes on delegated host work below, where expiry
+doesn't stop work a host has already accepted); its tokens are never trusted past their 300-second lifetime anyway. A
+removed Station cannot read its feed any more (its report client is gone at Auth), so it never sees its own
+`station_removed`. A Station being removed keeps its report client and reads its feed and reports as before until its
+removal completes ("Removing A Station"), unless its owner's account is disabled, which stops its tokens. It learns that
+the removal began only from its integrations' `integration_revoked` changes (reason `station_removed`,
+`interruptRunning: false`; there is no new kind), and issues and serves their revocation records and sends
+`revocation_applied` and the final `revoked` as for any revocation. Its directory entry says `removing`, with
+`completeBy`. At the completion it is pushed once more, and its token is then refused (Auth's 401 `invalid_client`, the
+Portal's 403): that is its stop signal ("The push nudge", "The 403 stop").
 
 The feed also says what to do about tasks already running on the Station's hosts
 ([D29](integrations.md#311-delegated-host-work-d29)).
@@ -1990,12 +1973,12 @@ The feed also says what to do about tasks already running on the Station's hosts
   migration 004, which did not record when. It is the same value as the checkpoint's, which already had it, and where
   the 24-hour clock starts (above). Agreed on
   [Portal #41](https://github.com/Agora-Build/Portal/issues/41#issuecomment-7234713182).
-- A revoked change's own `interruptRunning`, on `integration_revoked`, is what that change stated: `true` when the revocation
-  asked to interrupt, and `false` when it did not, for an indirect revocation (a member removed, a Station removed, an
-  integration Auth no longer lists) and for one recorded before migration 004. A revocation the Portal first saw in
-  Auth's listing records `false` too, but Auth's own entry for it may later raise the choice to `true`, in a further
-  `integration_revoked` change. The choice only ever goes from `false` to `true`, and `integration.interruptRunning` is the
-  current one: act on that, not on an earlier change's.
+- A revoked change's own `interruptRunning`, on `integration_revoked`, is what that change stated: `true` when the
+  revocation asked to interrupt, and `false` when it did not, for an indirect revocation (a member removed, a Station
+  removed, an integration Auth no longer lists) and for one recorded before the Portal kept the choice. A revocation the
+  Portal first saw in Auth's listing records `false` too, but Auth's own entry for it may later raise the choice to
+  `true`, in a further `integration_revoked` change. The choice only ever goes from `false` to `true`, and
+  `integration.interruptRunning` is the current one: act on that, not on an earlier change's.
 - `integration_interrupt_requested` is a new kind: after the revocation, the integration's owner (`reason` `owner`) or
   its custom Station's owner (`station_owner`), within 24 hours of it, or an Agora.Build admin (`agora_build`), asked to
   interrupt the running tasks. The change has `interruptRunning: true` and an `integration` with its `state` (`revoking`
@@ -2020,11 +2003,10 @@ The feed also says what to do about tasks already running on the Station's hosts
 - A reader skips a kind it doesn't know, still acts on the `integration` it carries, if any, and moves the cursor on. The
   account changes carry none, so a reader that ignores them has nothing to act on.
 
-A Station that has to recover, or start from a whole and exact picture,
-reads the checkpoint, and the built-in Station also gets account availability and reports its bindings
-([D29](integrations.md#311-delegated-host-work-d29); Portal issues
-[40](https://github.com/Agora-Build/Portal/issues/40) and [41](https://github.com/Agora-Build/Portal/issues/41)). They use
-the same authenticated feed and report route, the same scopes and the same limits; there is no other API.
+A Station that has to recover, or start from a whole and exact picture, reads the checkpoint, and the built-in Station
+also gets account availability and reports its bindings ([D29](integrations.md#311-delegated-host-work-d29); Portal
+issues [40](https://github.com/Agora-Build/Portal/issues/40) and [41](https://github.com/Agora-Build/Portal/issues/41)).
+They use the same authenticated feed and report route, the same scopes and the same limits; there is no other API.
 
 **The checkpoint.** `GET /api/v1/stations/changes?checkpoint=1` answers the Station's whole state at one exact cursor:
 
@@ -2284,12 +2266,12 @@ with an operator alert. A 403 is the stop class; for a binding report it can als
 built-in Station (403 `forbidden`).
 
 **Releasing a binding** (D27's slice 1; with `PORTAL_ADMIN_CLIENT_ID` set;
-[Portal #41](https://github.com/Agora-Build/Portal/issues/41#issuecomment-7208684880)). An Agora.Build admin releases a built-in
-Station's `bound` binding on the admin site, through the admin API ("The Admin API" under "Routes"), for a person whose
-Agora.Build account is lost, so that a new owner can bind the R9 account. The release names the binding the Portal last
-recorded from your `binding_changed`, by `bindingId` and `version`. The Portal refuses one that isn't `bound`, one bound to the
-admin's own account, and one that changed since the admin loaded it. Transfers stay yours, reported through `binding_changed`:
-there is no inbound transfer change. A custom Station never gets any of this.
+[Portal #41](https://github.com/Agora-Build/Portal/issues/41#issuecomment-7208684880)). An Agora.Build admin releases a
+built-in Station's `bound` binding on the admin site, through the admin API ("The Admin API" under "Routes"), for a
+person whose Agora.Build account is lost, so that a new owner can bind the R9 account. The release names the binding the
+Portal last recorded from your `binding_changed`, by `bindingId` and `version`. The Portal refuses one that isn't
+`bound`, one bound to the admin's own account, and one that changed since the admin loaded it. Transfers stay yours,
+reported through `binding_changed`: there is no inbound transfer change. A custom Station never gets any of this.
 
 - **The change.** The release and one change on the built-in Station's feed commit in one transaction, and the Station is
   pushed as usual, so the cursor moves with every release:
@@ -2317,9 +2299,9 @@ there is no inbound transfer change. A custom Station never gets any of this.
   released, as you last reported it. The admin and their reason stay in the Portal.
 - **The checkpoint's `pendingReleases`** lists every release not settled yet, in the same snapshot as `cursor` ("The
   checkpoint", above), so a Station that recovers, or starts after the change, still applies it.
-- **The 60-second window and feed freshness** (the Station's side, as Astation accepted it on [Portal
-  #41](https://github.com/Agora-Build/Portal/issues/41#issuecomment-7208758672); the joint check with Astation passed on
-  2026-12-04):
+- **The 60-second window and feed freshness** (the Station's side, as Astation accepted it on
+  [Portal #41](https://github.com/Agora-Build/Portal/issues/41#issuecomment-7208758672); the joint check with Astation
+  passed on 2026-12-04):
   - The window starts when the Portal commits the release. From 60 seconds after that commit the built-in Station serves
     nothing for the released binding: no new routes or channels, and the existing ones are closed.
   - The Station records `freshAt`, the time a feed read began, and sets it only once that read has reached the end of the feed
@@ -2331,9 +2313,9 @@ there is no inbound transfer change. A custom Station never gets any of this.
   - At 60 seconds or more it fails closed: it refuses new binding-based service and closes the existing with
     `service_suspended` until a fresh read completes, whatever the cause: the Portal unreachable or reads failing, a replica
     that can't read the shared state, or a Station just started that hasn't completed a read.
-  - It polls the feed at least every 20 seconds, and at once on a nudge, well within the feed's 120
-    reads a minute. A Portal outage of up to about 40 seconds then goes unnoticed; a longer one suspends binding-based service
-    until reads resume.
+  - It polls the feed at least every 20 seconds, and at once on a nudge, well within the feed's 120 reads a minute. A
+    Portal outage of up to about 40 seconds then goes unnoticed; a longer one suspends binding-based service until reads
+    resume.
   - `freshAt` belongs to the shared applied state. A replica relies on it only once it has closed its own routes and channels
     that the read's changes no longer serve.
 - **Applying a release, idempotently** (accepted by Astation in the same comment):
@@ -2444,22 +2426,18 @@ and tokens from the routes above instead of its own Agora SSO session.
 
 ## Verification
 
-`npm test` covers the OIDC client (callback validation, sessions, back-channel
-logout, bearer tokens, key rotation and an unreachable JWKS) against a stand-in
-IdP, plus the ledger, payments, subscriptions, ownership and public-file
-restrictions. PostgreSQL integration is optional in the default suite: set
-`PORTAL_TEST_DATABASE_URL` to a dedicated database named `agora_portal_test` and
-run `node --test tests/persistence.test.mjs`. That test rebuilds its own table;
-never point it at production. The Stations and integrations tests
-(`tests/integrations-*.test.mjs`) cover the migrations and event partitions,
-the lifecycle states, proof of control and its address checks, the Auth
-management client, Station registration and sharing, integration changes,
-reports, the change feed and push, the reader of Auth's change feed, the nudge route and applying admin changes, the
-routes and the account page, the Station directory, the exact-cursor checkpoint, account
-availability and its rebuild, and the binding reports; and, with `PORTAL_ADMIN_CLIENT_ID`, the admin API's gate and the
-releases of bindings (`tests/admin-api.test.mjs`, `tests/integrations-releases.test.mjs`). `tests/platform-docs.test.mjs`
-checks that the example answers in this document are what the Portal gives. The ones that need PostgreSQL use the same
-variable and run in throwaway schemas.
+`npm test` covers the OIDC client (callback validation, sessions, back-channel logout, bearer tokens, key rotation and
+an unreachable JWKS) against a stand-in IdP, plus the ledger, payments, subscriptions, ownership and public-file
+restrictions. PostgreSQL integration is optional in the default suite: set `PORTAL_TEST_DATABASE_URL` to a dedicated
+database named `agora_portal_test` and run `node --test tests/persistence.test.mjs`. That test rebuilds its own table;
+never point it at production. The Stations and integrations tests (`tests/integrations-*.test.mjs`) cover the migrations
+and event partitions, the lifecycle states, proof of control and its address checks, the Auth management client, Station
+registration and sharing, integration changes, reports, the change feed and push, the reader of Auth's change feed, the
+nudge route and applying admin changes, the routes and the account page, the Station directory, the exact-cursor
+checkpoint, account availability and its rebuild, and the binding reports; and, with `PORTAL_ADMIN_CLIENT_ID`, the admin
+API's gate and the releases of bindings (`tests/admin-api.test.mjs`, `tests/integrations-releases.test.mjs`).
+`tests/platform-docs.test.mjs` checks that the example answers in this document are what the Portal gives. The ones that
+need PostgreSQL use the same variable and run in throwaway schemas.
 
 `npm run test:e2e` runs the real Portal against the real auth.agora.build, loaded
 from an Agora-Build/Auth checkout (`AUTH_REPO`, default `../Auth`, with

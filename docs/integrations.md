@@ -1,7 +1,7 @@
 # Unified Integrations: the Agora.Build design
 
-> Status as of 2026-11-04. Production is not set up yet; everything tagged Built runs on dev from `main`.
-> Tags: Built, Built (not deployed), Built (off), Partly built, Not built.
+> Status as of 2026-11-04. Production is not set up yet; everything tagged Built runs on dev from `main`. > Tags: Built,
+Built (not deployed), Built (off), Built (always on), Partly built, Not built.
 
 This is the single source of truth for Unified Integrations on the Agora.Build side, shared by Auth, the Portal, the
 admin site, Astation and Atem. It says how integrations, Stations, the built-in Station and the admin site work, which
@@ -30,8 +30,8 @@ The production origins (`agora.build`, `auth.agora.build`, `admin.agora.build`, 
 ## 1. Summary
 
 Status: [Partly built] — Phase 1, registered Stations, the built-in Station, the admin site and the D28 scopes are
-built; D27's slice 1 (the `portal.admin` token and releasing an R9 binding) is built; the rest of D27, the mobile
-app, Discord, the assistant, Station AI and account deletion are not, and production is not set up.
+built; D27's slice 1 (the `portal.admin` token and releasing an R9 binding) is built; the rest of D27, the mobile app,
+Discord, the assistant, Station AI and account deletion are not, and production is not set up.
 
 Agora.Build is the control plane: accounts, sign-in, credentials, integration management and Stoa, and later the voice
 assistant's pipeline. A Station is the data plane: encrypted storage, the R9 relay and the agent runtime, and later the
@@ -94,14 +94,14 @@ Notes:
   the Cargo feature `host-work-api`, which is off on every Station. Astation's consent review, signing gate and native
   launch are merged; its message inbox is not built.
 - **Delegated host work:** the design was agreed by Atem, Astation and Auth/Portal on 2026-11-08. It is built in Auth,
-  the Portal and the admin site and is always on (since 2026-12-04; the old `AUTH_DELEGATED_HOST_WORK` and
-  `DELEGATED_HOST_WORK` are ignored). That covers Phase A, Phase B (the Station's revocation reports and the per-host
-  counts), the availability slice (the native Station directory, the exact-cursor checkpoint, account availability,
-  which relies on the accounts baseline Auth writes, and the built-in Station's two binding reports) and the two-phase
-  Station removal in Auth and the Portal: a removed Station first passes its integrations' revocations to the hosts
-  (platform.md, "Removing A Station"). Phase C includes releasing a binding, which is built as D27's slice 1 (§3.3.5);
-  the rest of it is not started (§3.11 says what the phases are). Atem has started its shared core, and nothing new is
-  activated until the agreed schemas, compatible verifiers and end-to-end tests are in place.
+  the Portal and the admin site and is always on (since 2026-12-04). That covers Phase A, Phase B (the Station's
+  revocation reports and the per-host counts), the availability slice (the native Station directory, the exact-cursor
+  checkpoint, account availability, which relies on the accounts baseline Auth writes, and the built-in Station's two
+  binding reports) and the two-phase Station removal in Auth and the Portal: a removed Station first passes its
+  integrations' revocations to the hosts (platform.md, "Removing A Station"). Phase C includes releasing a binding,
+  which is built as D27's slice 1 (§3.3.5); the rest of it is not started (§3.11 says what the phases are). Atem has
+  started its shared core, and nothing new is activated until the agreed schemas, compatible verifiers and end-to-end
+  tests are in place.
 - **Hosted agent execution:** the dev Station image is built with the Cargo feature `hosted-agent-api`; default and
   production builds keep it closed.
 - **Production:** no production Auth, Portal or built-in Station is set up. The admin site's code accepts only its dev
@@ -448,10 +448,10 @@ use. The full field list is in
 - **Plan limits.** The Portal, not Auth, enforces them: Auth knows nothing of plans. It counts the account's
   integrations on the built-in Station in every state except `revoked`, and not expired, and at the plan's limit answers
   `403 plan_limit` ("Your plan allows N integrations on the built-in Station. Revoke one, upgrade, or use your own
-  Station."). With D29, `revoking` doesn't count either: Auth has already revoked the integration, and its hosts may
-  take up to 24 hours to confirm. Renewing an expired one counts as a creation. After a move to a plan with a lower
-  limit, existing integrations keep working and new ones wait until the account is under its limit. The count is exact
-  within one Portal process; several replicas could pass it by one (accepted).
+  Station."). `revoking` doesn't count either (D29): Auth has already revoked the integration, and its hosts may take up
+  to 24 hours to confirm. Renewing an expired one counts as a creation. After a move to a plan with a lower limit,
+  existing integrations keep working and new ones wait until the account is under its limit. The count is exact within
+  one Portal process; several replicas could pass it by one (accepted).
 - The feed and reports work as for any Station: its report client sees every integration on it, each with
   `ownerAccount`, and only those. Its report token's `sub` is its own client ID, which reaches only the two report
   routes.
@@ -786,13 +786,13 @@ delegated work (Astation #79) waits for, comes first.
   `failed` with the refusal's code. A repeat answered with an existing release writes no row, unless it raced an
   identical request and had written `started` already: it then ends `done` with `details.repeated: true`. Slice 1 has one
   action, `binding_released`.
-- **Portal: reading bindings** (a read): `GET /api/admin/v1/bindings?account=<ab…>` or
-  `?accountId=<R9 account ID>`, exactly one of them. The answer lists the built-in Stations' recorded bindings that match:
-  `{ stationId, account, accountState, accountId, genesisHash, bindingId, version, bindingState, updatedAt, releases }`.
-  `accountState` is `enabled`, `disabled` or `unknown` (the Portal's account view isn't complete and the account isn't
-  listed as disabled: "Account Availability" in platform.md). `releases` holds the binding's ten newest releases.
-- **Portal: releasing** (a change): `POST /api/admin/v1/bindings/release`
-  `{ stationId, accountId, genesisHash, bindingId, version, reason, key }`.
+- **Portal: reading bindings** (a read): `GET /api/admin/v1/bindings?account=<ab…>` or `?accountId=<R9 account ID>`,
+  exactly one of them. The answer lists the built-in Stations' recorded bindings that match: `{ stationId, account,
+  accountState, accountId, genesisHash, bindingId, version, bindingState, updatedAt, releases }`. `accountState` is
+  `enabled`, `disabled` or `unknown` (the Portal's account view isn't complete and the account isn't listed as disabled:
+  "Account Availability" in platform.md). `releases` holds the binding's ten newest releases.
+- **Portal: releasing** (a change): `POST /api/admin/v1/bindings/release` `{ stationId, accountId, genesisHash,
+  bindingId, version, reason, key }`.
   - Checked in this order: the body's shape; `reason` (1 to 500 characters on one line); `key` (the ledger's deposit-key
     grammar); `stationId` an active built-in Station; the binding recorded there (404 if none); then the key: the same
     key with the same body answers the recorded release (200), and with another body 409 `key_reused`.
@@ -822,14 +822,14 @@ delegated work (Astation #79) waits for, comes first.
   - recording a `binding_changed` with a higher version settles each pending release of that Station's `(accountId,
     genesisHash)` in the same transaction: `applied` if it is `released` with the same `bindingId` and names the released
     `account`, otherwise `superseded`.
-- **Admin site:** an "R9 bindings" page, searched by Agora.Build account or R9 account and
-  linked from the account page, shows each binding with its bound account and that account's state, its version and
-  last change, and its releases. "Release R9 binding" is offered on `bound` bindings only, never on the admin's own
-  account. Its form needs a reason and a tick on "The built-in Station stops serving this R9 account's hosts until a new
-  owner binds it. Nothing changes on the account's devices.", with the usual fresh passkey sign-in (4.5 minutes) and the
-  site's log before and after (migration 003: the `binding_released` action and the `binding` target). The site
-  exchanges the admin's proof for a new Portal token on every Portal call and keeps none. The page shows each release
-  as pending (with its age), applied or superseded.
+- **Admin site:** an "R9 bindings" page, searched by Agora.Build account or R9 account and linked from the account page,
+  shows each binding with its bound account and that account's state, its version and last change, and its releases.
+  "Release R9 binding" is offered on `bound` bindings only, never on the admin's own account. Its form needs a reason
+  and a tick on "The built-in Station stops serving this R9 account's hosts until a new owner binds it. Nothing changes
+  on the account's devices.", with the usual fresh passkey sign-in (4.5 minutes) and the site's log before and after
+  (migration 003: the `binding_released` action and the `binding` target). The site exchanges the admin's proof for a
+  new Portal token on every Portal call and keeps none. The page shows each release as pending (with its age), applied
+  or superseded.
 - **The third-party verifier's path** needs nothing new here: it uses the integration's own token, and the Station's
   checks are on [Portal #41](https://github.com/Agora-Build/Portal/issues/41#issuecomment-7208684569) and in
   platform.md's Station Builders contract.
@@ -840,10 +840,11 @@ delegated work (Astation #79) waits for, comes first.
 - **Tests.** Every refusal above at Auth and the Portal; the token's claims and its life; the `station.read` exchange
   unchanged; idempotent and concurrent releases making one release; the feed change and the push in one transaction;
   `pendingReleases` in the snapshot; settling inside the report's transaction, including a report sent again after a
-  crash under the same or a new `reportId`; the admin site's pages, form, refusals, step-up and log;
-  and an end-to-end run with the real Auth, Portal and admin site and a stand-in Station that binds, is released,
-  applies it and reports back. The joint run with Astation, which passed on 2026-12-04, covers closing within 60
-  seconds, a crash between applying and reporting, and a Portal outage that fails closed.
+  crash under the same or a new `reportId`; the admin site's pages, form, refusals, step-up and log; and an end-to-end
+  run with the real Auth, Portal and admin site and a stand-in Station that binds, is released, applies it and reports
+  back. The joint run with Astation passed on 2026-12-04 for the normal release path: the release closed the binding's
+  links within 60 seconds and settled `applied` within about a second (Portal #41, comments 7396928457 and 7397058208).
+  Still to run jointly: a crash between applying and reporting, and a Portal outage that fails closed.
 
 ### 3.4 Native access to a Station
 
@@ -1110,10 +1111,9 @@ the Station (and its operator) can use it, and that prompts with retrieved conte
 Status: [Partly built] — Phase A built in Auth, the Portal and the admin site, Phase B (the Station's revocation reports
 and the per-host counts) and the availability slice (the Station directory, the checkpoint, account availability and the
 binding reports) built in the Portal, and the two-phase Station removal built in the Portal over Auth's begin and
-complete routes: built, always on since 2026-12-04 (the old `AUTH_DELEGATED_HOST_WORK` and `DELEGATED_HOST_WORK` are
-ignored). Releasing a binding is built as D27's slice 1 (§3.3.5), and the rest of Phase C is not started. Agreed by
-Atem, Astation and Auth/Portal on 2026-11-08; Atem's build has started, and the joint check with Astation (VII.A) passed
-on 2026-12-04.
+complete routes: built, always on since 2026-12-04 . Releasing a binding is built as D27's slice 1 (§3.3.5), and the
+rest of Phase C is not started. Agreed by Atem, Astation and Auth/Portal on 2026-11-08; Atem's build has started, and
+the joint check with Astation (VII.A) passed on 2026-12-04.
 
 **Phases.** Phase A is the first slice of Auth/Portal's part (below). `interruptRunning` on revocations, the later
 interrupt, the native revoke and the page copy belong to step 6 of the design's order of work (V.2 in the design below).
@@ -1187,8 +1187,7 @@ work, nothing before the owner approves):
   also suspends the built-in Station's relay and mailbox service for this account's hosts. It revokes nothing on the
   account's devices."), and "Release R9 binding", which needs D27's Portal admin API.
 
-**Not ready yet:** disabled-account enforcement waits for Astation's durable room-ownership lookup, and "Release R9
-binding" waits for D27 (§3.3.5).
+**Not ready yet:** disabled-account enforcement waits for Astation's durable room-ownership lookup.
 
 ## 4. Decisions
 
@@ -1343,12 +1342,10 @@ Grouped by area. Nothing goes to production without the owner's approval.
 - Atem: the shared core (signed objects, the new device-list actions, vectors) and the host side, behind `host.delegated`.
 - Astation: the control feed, heads and acknowledgments, native records, the mailbox, the durable room-ownership
   lookup and the app.
-- Auth: `interruptRunning` and the admin interrupt change; account-level feed entries.
-- Portal: the revoke question and routes, the native-app revoke route, the Station feed and report additions, the
-  copy and the Station Builders contract.
-- Admin site: the revoke question, "Interrupt running tasks", the disable copy, and "Release R9 binding" (D27's
-  slice 1).
-- All teams: the joint dev checks of the design's section VII, then the owner's approval.
+- Auth, Portal, admin site: built and always on (Phases A and B, the availability slice, two-phase removal, and D27's
+  slice 1 with "Release R9 binding"); nothing left on the list.
+- All teams: the rest of the design's section VII (VII.A and the normal release path passed on 2026-12-04; VII.B, host
+  senders, and the release's crash and outage cases have not run), then the owner's approval.
 
 **Production**
 
