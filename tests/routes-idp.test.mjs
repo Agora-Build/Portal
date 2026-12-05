@@ -512,6 +512,99 @@ test("the once-per-session check (prompt=none) signs a person in quietly, or ret
   const ordinary = await call(app.base, "/auth/login?returnTo=%2F");
   assert.equal(new URL(ordinary.headers.get("location")).searchParams.has("prompt"), false);
 });
+test("Switch account: prompt=select_account asks Auth's chooser; other prompt values are ignored", async (t) => {
+  const app = await start(t);
+  const login = await call(app.base, "/auth/login?prompt=select_account&returnTo=%2Faccount%2F");
+  assert.equal(login.status, 303);
+  assert.equal(new URL(login.headers.get("location")).searchParams.get("prompt"), "select_account");
+  assert.equal((await app.store.snapshot()).authTransactions.at(-1).selectAccount, true);
+  for (const value of ["login", "consent", "none select_account", "SELECT_ACCOUNT", ""]) {
+    const other = await call(app.base, "/auth/login?prompt=" + encodeURIComponent(value) + "&returnTo=%2Faccount%2F");
+    assert.equal(new URL(other.headers.get("location")).searchParams.has("prompt"), false, value);
+    assert.notEqual((await app.store.snapshot()).authTransactions.at(-1).selectAccount, true, value);
+  }
+  const none = await call(app.base, "/auth/login?prompt=none&returnTo=%2Faccount%2F");
+  assert.equal(new URL(none.headers.get("location")).searchParams.get("prompt"), "none");
+});
+
+test("Switch account: a cancelled chooser returns quietly with the session unchanged; an ordinary access_denied still fails", async (t) => {
+  const app = await start(t);
+  const old = await browserSignIn(app, { claims: { name: "Account A" } });
+  const login = await call(app.base, "/auth/login?prompt=select_account&returnTo=%2Faccount%2F", { cookie: old.cookie });
+  const transaction = pair(cookieNamed(login, "portal_auth"));
+  const authorize = new URL(login.headers.get("location"));
+  const answer = new URL(authorize.searchParams.get("redirect_uri"));
+  answer.search = new URLSearchParams({ error: "access_denied", state: authorize.searchParams.get("state"), iss: issuer }).toString();
+  const back = await call(app.base, answer.pathname + answer.search, { cookie: transaction + "; " + old.cookie });
+  assert.equal(back.status, 303);
+  assert.equal(back.headers.get("location"), "/account/");
+  assert.equal(cookieNamed(back, "house_session"), undefined, "the session cookie is not touched");
+  assert.match(cookieNamed(back, "portal_auth"), /Max-Age=0/, "the transaction cookie is cleared");
+  assert.equal((await (await call(app.base, "/api/me", { cookie: old.cookie })).json()).account.name, "Account A", "the old session still works");
+  assert.ok(!app.logs.some((line) => line.includes("Sign-in failed")), "nothing logged");
+  // An ordinary sign-in refused at Auth is still a failure.
+  const plain = await call(app.base, "/auth/login?returnTo=%2Faccount%2F");
+  const plainAuthorize = new URL(plain.headers.get("location"));
+  const plainAnswer = new URL(plainAuthorize.searchParams.get("redirect_uri"));
+  plainAnswer.search = new URLSearchParams({ error: "access_denied", state: plainAuthorize.searchParams.get("state"), iss: issuer }).toString();
+  const failed = await call(app.base, plainAnswer.pathname + plainAnswer.search, { cookie: pair(cookieNamed(plain, "portal_auth")) });
+  assert.equal(failed.headers.get("location"), "/account/?signin=failed");
+});
+
+test("Switch account: completing it signs in the new account and ends the old session; nothing moves between accounts", async (t) => {
+  const app = await start(t);
+  const signedA = await browserSignIn(app, { claims: { name: "Account A" } });
+  const created = await call(app.base, "/api/profile", { method: "POST", data: profile("Profile of A"), cookie: signedA.cookie });
+  assert.equal(created.status, 201);
+  const a = { cookie: pair(cookieNamed(created, "house_session")) };
+  const meA = await (await call(app.base, "/api/me", { cookie: a.cookie })).json();
+  assert.equal(meA.profile.name, "Profile of A");
+  const login = await call(app.base, "/auth/login?prompt=select_account&returnTo=%2Faccount%2F", { cookie: a.cookie });
+  const callback = new URL(app.fake.authorize(login.headers.get("location"), { name: "Account B" }));
+  const back = await call(app.base, callback.pathname + callback.search, { cookie: pair(cookieNamed(login, "portal_auth")) + "; " + a.cookie });
+  assert.equal(back.headers.get("location"), "/account/?signin=success");
+  const b = pair(cookieNamed(back, "house_session"));
+  const meB = await (await call(app.base, "/api/me", { cookie: b })).json();
+  assert.equal(meB.account.name, "Account B");
+  assert.notEqual(meB.account.id, meA.account.id);
+  assert.equal(meB.profile, null, "B adopts nothing from A");
+  assert.equal((await (await call(app.base, "/api/me", { cookie: a.cookie })).json()).account, null, "A's old session token is refused, with no back-channel logout");
+  // A's profile stays with A: signing A in again finds it.
+  const again = await browserSignIn(app, { claims: { sub: meA.account.id } });
+  const meAgain = await (await call(app.base, "/api/me", { cookie: again.cookie })).json();
+  assert.equal(meAgain.profile.id, meA.profile.id);
+  assert.equal(meAgain.profile.name, "Profile of A");
+});
+
+test("Switch account: finishing as the same account replaces the cookie once and leaves one session", async (t) => {
+  const app = await start(t);
+  const signedA = await browserSignIn(app, { claims: { name: "Account A" } });
+  const meA = await (await call(app.base, "/api/me", { cookie: signedA.cookie })).json();
+  const sessionsOf = async () => (await app.store.snapshot()).sessions.filter((session) => session.accountId === meA.account.id).length;
+  assert.equal(await sessionsOf(), 1);
+  const login = await call(app.base, "/auth/login?prompt=select_account&returnTo=%2Faccount%2F", { cookie: signedA.cookie });
+  const callback = new URL(app.fake.authorize(login.headers.get("location"), { sub: meA.account.id, name: "Account A" }));
+  const back = await call(app.base, callback.pathname + callback.search, { cookie: pair(cookieNamed(login, "portal_auth")) + "; " + signedA.cookie });
+  assert.equal(back.headers.get("location"), "/account/?signin=success");
+  const fresh = pair(cookieNamed(back, "house_session"));
+  assert.notEqual(fresh, signedA.cookie, "the cookie is replaced");
+  assert.equal((await (await call(app.base, "/api/me", { cookie: signedA.cookie })).json()).account, null, "the old token is refused");
+  assert.equal((await (await call(app.base, "/api/me", { cookie: fresh })).json()).account.id, meA.account.id);
+  assert.equal(await sessionsOf(), 1, "A still has one session");
+});
+
+test("Switch account: a guest's switch-style sign-in still adopts the guest profile", async (t) => {
+  const app = await start(t);
+  const visitor = await guest(app, "Guest switcher");
+  const guestProfile = (await (await call(app.base, "/api/me", { cookie: visitor })).json()).profile;
+  const login = await call(app.base, "/auth/login?prompt=select_account&returnTo=%2Faccount%2F", { cookie: visitor });
+  const callback = new URL(app.fake.authorize(login.headers.get("location"), { name: "New Account" }));
+  const back = await call(app.base, callback.pathname + callback.search, { cookie: pair(cookieNamed(login, "portal_auth")) + "; " + visitor });
+  const me = await (await call(app.base, "/api/me", { cookie: pair(cookieNamed(back, "house_session")) })).json();
+  assert.equal(me.profile.id, guestProfile.id);
+  assert.equal((await (await call(app.base, "/api/me", { cookie: visitor })).json()).profile, null);
+});
+
 test("a silent check with sign-in unavailable returns to the page without the unavailable message", async (t) => {
   const app = await start(t, { idp: null });
   const login = await call(app.base, "/auth/login?prompt=none&returnTo=%2Fstoa%2F");

@@ -224,6 +224,7 @@ async function loadAccount() {
   document.querySelector("#account-identity").replaceChildren(account ? el("div", { class: "account-person" }, [avatar({ name: account.name || "Account", avatar: account.avatar }), el("div", {}, [el("h3", { text: account.name || "Your account" }), el("p", { class: "account-user-id mono", text: account.id }), ...(account.email ? [el("p", { class: "muted", text: "Email (private): " + account.email })] : [])])]) : el("p", { text: state.profile ? "Your private account is separate from your public community profile. Sign in to use credits, membership, and connections." : "One Agora.Build account for your profile, services, subscription, and credits, on every device. It stays separate from your public community profile." }));
   renderSignInSection();
   document.querySelector("#account-logout").hidden = !account;
+  document.querySelector("#account-switch").hidden = !account;
   const manage = document.querySelector("#manage-signin");
   manage.hidden = !account || !state.authConfig?.accountUrl;
   if (state.authConfig?.accountUrl) manage.href = state.authConfig.accountUrl;

@@ -112,7 +112,8 @@ Status: [Built]
   `__Host-portal_auth` cookie, so any Portal instance can finish a sign-in without sticky routing. The callback
   consumes the transaction once, exchanges the code and checks the ID token (issuer, audience, nonce, expiry, ES256
   signature). It refreshes the account's name and picture, and keeps the email only when Auth marks it verified. Any
-  failure redirects with `?signin=failed` and creates no session; logs carry the reason, never a token.
+  failure (a cancelled Switch account excepted, below) redirects with `?signin=failed` and creates no session; logs
+  carry the reason, never a token.
 - **Sessions.** An HttpOnly `__Host-house_session` cookie (`house_session` over plain http) with a 30-day absolute
   lifetime and at most 20 sessions per account. The server keeps only a hash of the session token, Auth's session ID
   (`sid`) and the ID token. The ID token is kept only for `id_token_hint`, is never accepted as a credential and goes
@@ -120,6 +121,12 @@ Status: [Built]
 - **Already signed in elsewhere.** Once per browser session, a page without an account session asks Auth quietly
   (`prompt=none`) whether the person is signed in there, for example through Astation. The `ab_sso_checked` cookie keeps
   it to one check; "Sign out" sets it so the person isn't signed straight back in.
+- **Switch account.** The account page's "Switch account" goes to `/auth/login?prompt=select_account`, through Auth's
+  account chooser (Portal #52). The transaction records it; when the person cancels, Auth answers `access_denied` and
+  the callback returns quietly to the stored return path with the session unchanged, with no `?signin=failed`. That is
+  the one exception to "any failure"; an `access_denied` on any other transaction still fails. A completed switch is
+  an ordinary sign-in: it replaces the browser's old Portal session, even if Auth's back-channel logout never arrives,
+  and nothing moves between the two accounts. Other `prompt` values are ignored.
 - **Sign-out.** "Sign out" ends the Portal session and sends the browser to Auth's end-session endpoint, ending both.
   Auth's back-channel logout (`POST /auth/backchannel-logout`, a `logout+jwt` checked against Auth's keys) ends the
   sessions of one `sid`, or of every session of a `sub`. Auth sends it once with a short timeout and never retries, so

@@ -31,6 +31,21 @@ page as it was; the explicit "Sign in" still reports failures. Desktop apps that
 requested `offline_access` (Astation) keep their own sign-in when the browser
 signs out; "sign out everywhere" on the IdP ends those too.
 
+**Switch account.** Signed in to an account, the account page offers
+"Switch account" next to "Sign out". It goes to
+`/auth/login?prompt=select_account&returnTo=/account/`, through Auth's account
+chooser: continue as the current account, use another account, or cancel. The
+chooser shows only when the browser is signed in to Auth; otherwise it is the
+ordinary sign-in page. A cancel (`access_denied`) brings the person back to the
+page with no message, still signed in as before. A completed switch to another
+account is an ordinary sign-in: Auth first signs the old account out of every
+app in that browser, as Sign out does (its other browsers are untouched), and
+the Portal ends the browser's old session and starts one for the new account
+(`?signin=success`). Continuing as the same account is the same sign-in: the
+session is replaced and the page shows `?signin=success`. Nothing moves between the two
+accounts; profiles, integrations and data stay with their owners. Any other
+`prompt` value on `/auth/login` is ignored.
+
 | Setting | Meaning |
 | --- | --- |
 | `AUTH_ISSUER` | The IdP, `https://auth.agora.build` (locally `http://auth.localhost:3090`; plain http only on a local host) |
@@ -52,7 +67,8 @@ signs out; "sign out everywhere" on the IdP ends those too.
 3. The Portal upserts the account and starts its own session, then redirects to
    `returnTo?signin=success`. Any failure (an IdP `error`, a missing or replayed
    transaction, a failed exchange, an invalid ID token) redirects with
-   `?signin=failed` and creates no session. The log records the reason only,
+   `?signin=failed` and creates no session, except a cancelled Switch account
+   (see above). The log records the reason only,
    never a token.
 
 If the IdP is unreachable when the Portal starts, the Portal still starts and
