@@ -38,9 +38,11 @@ chooser: continue as the current account, use another account, or cancel. The
 chooser shows only when the browser is signed in to Auth; otherwise it is the
 ordinary sign-in page. A cancel (`access_denied`) brings the person back to the
 page with no message, still signed in as before. A completed switch to another
-account is an ordinary sign-in: Auth first signs the old account out of that
-browser, everywhere, and the Portal ends the browser's old session and starts
-one for the new account (`?signin=success`). Nothing moves between the two
+account is an ordinary sign-in: Auth first signs the old account out of every
+app in that browser, as Sign out does (its other browsers are untouched), and
+the Portal ends the browser's old session and starts one for the new account
+(`?signin=success`). Continuing as the same account is the same sign-in: the
+session is replaced and the page shows `?signin=success`. Nothing moves between the two
 accounts; profiles, integrations and data stay with their owners. Any other
 `prompt` value on `/auth/login` is ignored.
 
@@ -65,7 +67,8 @@ accounts; profiles, integrations and data stay with their owners. Any other
 3. The Portal upserts the account and starts its own session, then redirects to
    `returnTo?signin=success`. Any failure (an IdP `error`, a missing or replayed
    transaction, a failed exchange, an invalid ID token) redirects with
-   `?signin=failed` and creates no session. The log records the reason only,
+   `?signin=failed` and creates no session, except a cancelled Switch account
+   (see above). The log records the reason only,
    never a token.
 
 If the IdP is unreachable when the Portal starts, the Portal still starts and

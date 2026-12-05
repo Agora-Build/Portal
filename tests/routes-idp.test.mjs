@@ -576,6 +576,23 @@ test("Switch account: completing it signs in the new account and ends the old se
   assert.equal(meAgain.profile.name, "Profile of A");
 });
 
+test("Switch account: finishing as the same account replaces the cookie once and leaves one session", async (t) => {
+  const app = await start(t);
+  const signedA = await browserSignIn(app, { claims: { name: "Account A" } });
+  const meA = await (await call(app.base, "/api/me", { cookie: signedA.cookie })).json();
+  const sessionsOf = async () => (await app.store.snapshot()).sessions.filter((session) => session.accountId === meA.account.id).length;
+  assert.equal(await sessionsOf(), 1);
+  const login = await call(app.base, "/auth/login?prompt=select_account&returnTo=%2Faccount%2F", { cookie: signedA.cookie });
+  const callback = new URL(app.fake.authorize(login.headers.get("location"), { sub: meA.account.id, name: "Account A" }));
+  const back = await call(app.base, callback.pathname + callback.search, { cookie: pair(cookieNamed(login, "portal_auth")) + "; " + signedA.cookie });
+  assert.equal(back.headers.get("location"), "/account/?signin=success");
+  const fresh = pair(cookieNamed(back, "house_session"));
+  assert.notEqual(fresh, signedA.cookie, "the cookie is replaced");
+  assert.equal((await (await call(app.base, "/api/me", { cookie: signedA.cookie })).json()).account, null, "the old token is refused");
+  assert.equal((await (await call(app.base, "/api/me", { cookie: fresh })).json()).account.id, meA.account.id);
+  assert.equal(await sessionsOf(), 1, "A still has one session");
+});
+
 test("Switch account: a guest's switch-style sign-in still adopts the guest profile", async (t) => {
   const app = await start(t);
   const visitor = await guest(app, "Guest switcher");
