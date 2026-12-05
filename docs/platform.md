@@ -31,13 +31,18 @@ page as it was; the explicit "Sign in" still reports failures. Desktop apps that
 requested `offline_access` (Astation) keep their own sign-in when the browser
 signs out; "sign out everywhere" on the IdP ends those too.
 
-**Switch account.** Signed in to an account, the account page offers "Switch account" next to "Sign out". It goes to
-`/auth/login?prompt=select_account&returnTo=/account/` and sends the IdP's account chooser: continue as the current
-account, use another account, or cancel. A cancel (`access_denied`) brings the person back to the page with no message,
-still signed in as before. A completed switch to another account is an ordinary sign-in: the IdP first signs the old
-account out of that browser, everywhere, and the Portal ends the browser's old session and starts one for the new
-account (`?signin=success`). Nothing moves between the two accounts; profiles, integrations and data stay with their
-owners. Any other `prompt` value on `/auth/login` is ignored.
+**Switch account.** Signed in to an account, the account page offers
+"Switch account" next to "Sign out". It goes to
+`/auth/login?prompt=select_account&returnTo=/account/`, through Auth's account
+chooser: continue as the current account, use another account, or cancel. The
+chooser shows only when the browser is signed in to Auth; otherwise it is the
+ordinary sign-in page. A cancel (`access_denied`) brings the person back to the
+page with no message, still signed in as before. A completed switch to another
+account is an ordinary sign-in: Auth first signs the old account out of that
+browser, everywhere, and the Portal ends the browser's old session and starts
+one for the new account (`?signin=success`). Nothing moves between the two
+accounts; profiles, integrations and data stay with their owners. Any other
+`prompt` value on `/auth/login` is ignored.
 
 | Setting | Meaning |
 | --- | --- |
