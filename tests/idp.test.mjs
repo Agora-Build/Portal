@@ -151,6 +151,25 @@ test("a silent check asks with prompt=none, and the IdP's not-signed-in answers 
   await rejectsLogin(idp.completeLogin(forged.href, silent.transaction), "state");
 });
 
+test("a switch asks with prompt=select_account; cancelling it is a quiet answer, silent wins, ordinary sign-in is unchanged", async () => {
+  const { idp } = await setup();
+  const answer = (started, error) => {
+    const url = new URL("https://portal.example/auth/callback");
+    url.searchParams.set("state", started.transaction.state);
+    url.searchParams.set("error", error);
+    return idp.completeLogin(url.href, started.transaction);
+  };
+  const choose = await idp.beginLogin({ returnTo: "/account/", selectAccount: true });
+  assert.equal(new URL(choose.url).searchParams.get("prompt"), "select_account");
+  assert.equal(choose.transaction.selectAccount, true);
+  await rejectsLogin(answer(choose, "access_denied"), "cancelled");
+  await rejectsLogin(answer(choose, "login_required"), "idp_error");
+  const both = await idp.beginLogin({ returnTo: "/", silent: true, selectAccount: true });
+  assert.equal(new URL(both.url).searchParams.get("prompt"), "none");
+  assert.equal(both.transaction.selectAccount, undefined);
+  await rejectsLogin(answer(await idp.beginLogin({ returnTo: "/" }), "access_denied"), "idp_error");
+});
+
 test("beginLogin builds a code + PKCE S256 request with state, nonce and the openid profile email scopes", async () => {
   const { idp } = await setup({ now: () => 1234 });
   const { url, transaction } = await idp.beginLogin({ returnTo: "/explore/?q=voice" });

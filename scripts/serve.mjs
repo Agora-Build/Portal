@@ -242,10 +242,13 @@ export function createAppServer(directory = root, options = {}) {
         limit("login:" + clientAddress(request), 20, 60000);
         const returnTo = returnPath(requestUrl.searchParams.get("returnTo") || "/");
         // prompt=none is the pages' once-per-browser-session check: signed in at auth.agora.build already, or not.
-        const silent = requestUrl.searchParams.get("prompt") === "none";
+        // prompt=select_account is "Switch account": Auth's chooser. Any other prompt value is ignored.
+        const prompt = requestUrl.searchParams.get("prompt");
+        const silent = prompt === "none";
+        const selectAccount = prompt === "select_account";
         let started = null;
         if (idp && await idp.available()) {
-          try { started = await idp.beginLogin({ returnTo, silent }); }
+          try { started = await idp.beginLogin({ returnTo, silent, selectAccount }); }
           catch (error) { if (!(error instanceof LoginError)) throw error; }
         }
         if (!started) { redirect(response, silent ? returnTo : withSignin(returnTo, "unavailable")); return; }
@@ -264,6 +267,8 @@ export function createAppServer(directory = root, options = {}) {
           const { token } = await store.signIn({ sub: result.sub, sid: result.sid, name: result.name, picture: result.picture ?? undefined, email: result.email, idToken: result.idToken, guestToken: cookieToken || undefined });
           redirect(response, transaction.silent ? transaction.returnTo : withSignin(transaction.returnTo, "success"), [clear, sessionCookie(token)]);
         } catch (error) {
+          // A cancelled switch leaves the person as they were: same page, same session, no notice.
+          if (transaction?.selectAccount === true && error instanceof LoginError && error.reason === "cancelled") { redirect(response, transaction.returnTo, [clear]); return; }
           // A silent check never shows a message: not signed in at the IdP is the usual answer, and any other failure
           // leaves the page as it was, with the Sign in button.
           if (!(transaction?.silent && error instanceof LoginError && error.reason === "not_signed_in")) log((transaction?.silent ? "Silent sign-in failed: " : "Sign-in failed: ") + (error instanceof LoginError ? error.reason : "error") + ".");
