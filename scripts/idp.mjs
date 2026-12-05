@@ -240,7 +240,8 @@ export function createIdp({ issuer: issuerSetting, clientId = "portal", clientSe
       return probe();
     },
     // `silent` asks the IdP not to show any page (prompt=none): it answers at once, signed in or not.
-    async beginLogin({ returnTo, silent = false } = {}) {
+    // `selectAccount` asks Auth's account chooser (prompt=select_account); `silent` wins if both are given.
+    async beginLogin({ returnTo, silent = false, selectAccount = false } = {}) {
       const state = await discover();
       if (!state) throw new LoginError("unavailable");
       const transaction = {
@@ -250,6 +251,7 @@ export function createIdp({ issuer: issuerSetting, clientId = "portal", clientSe
         verifier: oidc.randomPKCECodeVerifier(),
         returnTo: safeReturn(returnTo),
         silent: silent === true,
+        ...(silent !== true && selectAccount === true ? { selectAccount: true } : {}),
         createdAt: now()
       };
       const url = oidc.buildAuthorizationUrl(state.client, {
@@ -260,7 +262,7 @@ export function createIdp({ issuer: issuerSetting, clientId = "portal", clientSe
         nonce: transaction.nonce,
         code_challenge: await oidc.calculatePKCECodeChallenge(transaction.verifier),
         code_challenge_method: "S256",
-        ...(transaction.silent ? { prompt: "none" } : {})
+        ...(transaction.silent ? { prompt: "none" } : transaction.selectAccount ? { prompt: "select_account" } : {})
       });
       return { url: url.href, transaction };
     },
@@ -271,6 +273,8 @@ export function createIdp({ issuer: issuerSetting, clientId = "portal", clientSe
       if (!Number.isFinite(transaction.createdAt) || transaction.createdAt + TRANSACTION_LIFETIME <= now()) throw new LoginError("expired");
       if (parameters.getAll("state").length !== 1 || parameters.get("state") !== transaction.state) throw new LoginError("state");
       // A silent check where the person isn't signed in at the IdP (OIDC Core 3.1.2.6) is an answer, not a failure.
+      // Cancelling Auth's account chooser is a choice, not a failure.
+      if (parameters.has("error") && transaction.selectAccount === true && transaction.silent !== true && parameters.get("error") === "access_denied") throw new LoginError("cancelled");
       if (parameters.has("error")) throw new LoginError(transaction.silent === true && SILENT_NO.has(parameters.get("error")) ? "not_signed_in" : "idp_error");
       const state = await discover();
       if (!state) throw new LoginError("unavailable");
