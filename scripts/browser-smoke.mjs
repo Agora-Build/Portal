@@ -156,6 +156,8 @@ async function signInFlow(viewport) {
       check(await manage.isVisible() && (await manage.getAttribute("href")) === stack.issuer + "/account", tag + "\"Manage sign-in\" links to " + stack.issuer + "/account");
       await page.locator("#credit-balance").filter({ hasNotText: "--" }).waitFor({ timeout: 5000 });
       check(await page.getByRole("heading", { name: "Credits for your next creation." }).isVisible() && /^\d[\d,]*$/.test((await page.locator("#credit-balance").textContent()) || ""), tag + "the credits section shows a balance");
+      const switcher = page.getByRole("link", { name: "Switch account" });
+      check(await switcher.isVisible() && (await switcher.getAttribute("href")) === "/auth/login?prompt=select_account&returnTo=%2Faccount%2F", tag + "\"Switch account\" shows beside \"Sign out\" for an account");
       check(await tabTo(page, page.locator("#account-logout")), tag + "Tab reaches \"Sign out\" on the account page");
     }, page);
 

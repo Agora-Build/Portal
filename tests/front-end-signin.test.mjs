@@ -138,3 +138,10 @@ test("pages check auth.agora.build quietly once per browser session, never when 
   assert.match(script, /SSO_CHECKED \+ "=1; Path=\/; SameSite=Lax" \+ \(location\.protocol === "https:" \? "; Secure" : ""\)/, "a session cookie, no Max-Age");
   assert.match(await read("account.js"), /markSsoChecked\(\);\n    const result = await api\("\/api\/auth\/logout"/, "signing out isn't undone by the check");
 });
+test("the account page offers Switch account beside Sign out, shown only when signed in to an account", async () => {
+  const html = await read("account.html");
+  assert.match(html, /<a class="inline-link" id="account-switch" href="\/auth\/login\?prompt=select_account&amp;returnTo=%2Faccount%2F" hidden>Switch account<\/a>/);
+  assert.ok(html.indexOf('id="account-switch"') < html.indexOf('id="account-logout"') || html.indexOf('id="account-switch"') - html.indexOf('id="account-logout"') < 200, "next to Sign out");
+  assert.doesNotMatch(html, /id="account-switch"[^>]*data-signin/, "not a plain sign-in link");
+  assert.match(await read("account.js"), /document\.querySelector\("#account-logout"\)\.hidden = !account;\n  document\.querySelector\("#account-switch"\)\.hidden = !account;/, "shown exactly when Sign out is");
+});
