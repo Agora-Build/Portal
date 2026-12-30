@@ -27,6 +27,12 @@ const NO_DETAILS = "This Station does not offer details yet.";
 // An integration Agora.Build stopped (an admin's pause, or its owner's account disabled): only Agora.Build lifts it.
 const PAUSED_BY_AGORA = "Paused by Agora.Build";
 const LOCKED_NOTE = "Agora.Build paused this integration. Only Agora.Build can resume it; you can still revoke it.";
+// Atem lets an integration send an agent's own / commands (such as /model or /clear) only when it holds the prompt,
+// interrupt, stop, launch and approval permissions: these four scopes, as agent.interrupt covers interrupt and stop.
+// Astation shows the same words in its review and access lists.
+const COMMAND_SCOPES = ["agent.prompt", "agent.interrupt", "agent.launch", "agent.approve"];
+const COMMANDS_NOTE = "Can also send / commands";
+const sendsCommands = (scopes) => COMMAND_SCOPES.every((scope) => scopes.includes(scope));
 // Delegated host work (D29), always shown: what a revocation, a pause or an expiry means for work already on the hosts,
 // and the choice to interrupt it.
 const INTERRUPT_CHOICE = "Also interrupt the tasks running on your hosts now?";
@@ -383,8 +389,12 @@ function syncStationSelect() {
   document.querySelector("#integration-submit").disabled = !usable.length;
   if (!usable.length && !integrationForm.hidden) integrationStatus.textContent = stations.some((station) => station.builtIn) ? BUILT_IN_OFF : "Add a Station first.";
 }
+// The / commands line under the scope boxes shows while all of COMMAND_SCOPES are ticked.
+const syncCommandsNote = () => { document.querySelector("#scope-commands").hidden = !sendsCommands([...integrationForm.querySelectorAll("input[name=scope]:checked")].map((input) => input.value)); };
+integrationForm.addEventListener("change", syncCommandsNote);
 function closeIntegrationForm() {
   integrationForm.reset();
+  syncCommandsNote();
   createKey.reset();
   integrationStatus.textContent = "";
   toggleForm(integrationForm, document.querySelector("#integration-add"), false);
@@ -524,6 +534,7 @@ function integrationRow(integration) {
   const notes = [state === "paused" && PAUSE_NOTE, state === "expired" && EXPIRY_NOTE, STOPPED.includes(state) && integration.interruptRunning && INTERRUPTED_NOTE, appliedNote(integration), unconfirmedNote(integration), state === "revoked" && integration.pendingHostRevocation && PENDING_NOTE].filter(Boolean);
   const badge = el("span", { class: "state-badge state-badge--" + String(state).replace(/[^a-z_]/g, "").replace(/_/g, "-"), text: locked ? PAUSED_BY_AGORA : stateLabel(state) });
   const fact = (term, value) => value ? [el("dt", { text: term }), el("dd", { text: value })] : [];
+  const scopes = integration.scopes || [];
   return el("article", { class: "account-card integration-item", "data-row": integration.id }, [
     el("div", { class: "integration-heading" }, [el("h3", { text: integration.name }), badge]),
     ...(owner ? [] : [el("p", { class: "muted", text: "Another account's integration on your Station. You can pause or revoke it." })]),
@@ -531,7 +542,7 @@ function integrationRow(integration) {
     ...notes.map((note) => el("p", { class: "muted", text: note })),
     el("dl", { class: "integration-facts" }, [
       ...fact("Station", integration.stationOrigin || ""),
-      ...fact("Scopes", (integration.scopes || []).join(", ")),
+      ...(scopes.length ? [el("dt", { text: "Scopes" }), el("dd", {}, [scopes.join(", "), sendsCommands(scopes) ? el("span", { class: "fact-note", text: COMMANDS_NOTE }) : null])] : []),
       ...fact("Quota", integration.quotaPerSecond ? integration.quotaPerSecond.toLocaleString() + " token requests / s" : ""),
       ...fact(state === "expired" ? "Expired" : "Expires", time(integration.expiresAt)),
       ...fact("Last error", integration.lastError || "")

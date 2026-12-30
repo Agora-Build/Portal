@@ -294,3 +294,30 @@ test("a removing Station shows how far its removal has got and offers no actions
   assert.match(script, /if \(STOPPED\.includes\(state\) && interruptible\(integration\) && !integration\.stationRemoved\) \{/);
   assert.doesNotMatch(script, /console\.|innerHTML/);
 });
+
+test("the / commands line shows under the scope boxes while agent.prompt, agent.interrupt, agent.launch and agent.approve are ticked, and under an integration's scopes", async () => {
+  const html = await read("account.html");
+  const script = await read("integrations.js");
+  // Atem's rule (prompt, interrupt, stop, launch and approval), in the Portal's scopes, with Astation's words.
+  const scopesLine = 'const COMMAND_SCOPES = ["agent.prompt", "agent.interrupt", "agent.launch", "agent.approve"];';
+  assert.ok(script.includes(scopesLine));
+  assert.ok(script.includes('const COMMANDS_NOTE = "Can also send / commands";'));
+  const predicate = script.match(/^const sendsCommands = .+;$/m)?.[0] || "";
+  const sendsCommands = new Function(scopesLine + "\n" + predicate + "\nreturn sendsCommands;")();
+  assert.equal(sendsCommands(["agent.view", "agent.prompt", "agent.approve", "agent.interrupt", "agent.launch"]), true);
+  assert.equal(sendsCommands(["agent.view", "agent.prompt", "agent.approve", "agent.interrupt", "agent.terminal", "agent.launch", "agent.message", "agent.notify"]), true);
+  for (const missing of ["agent.prompt", "agent.interrupt", "agent.launch", "agent.approve"]) {
+    assert.equal(sendsCommands(["agent.view", "agent.prompt", "agent.approve", "agent.interrupt", "agent.launch"].filter((scope) => scope !== missing)), false, missing);
+  }
+  // The form: a hidden, polite live line right under the scope boxes, before their descriptions.
+  const line = '</fieldset><p class="form-note" id="scope-commands" aria-live="polite" hidden>Can also send / commands</p><p class="form-note" id="scope-note">';
+  const form = html.match(/<form id="integration-form"[\s\S]*?<\/form>/)?.[0] || "";
+  assert.ok(form.includes(line), "the line follows the scope boxes in the integration form");
+  // It follows every tick and untick, and a closed form starts without it.
+  assert.ok(script.includes('const syncCommandsNote = () => { document.querySelector("#scope-commands").hidden = !sendsCommands([...integrationForm.querySelectorAll("input[name=scope]:checked")].map((input) => input.value)); };'));
+  assert.ok(script.includes('integrationForm.addEventListener("change", syncCommandsNote);'));
+  assert.match(script, /function closeIntegrationForm\(\) \{\n  integrationForm\.reset\(\);\n  syncCommandsNote\(\);/);
+  // The details: the line sits in the Scopes value, under the list.
+  assert.ok(script.includes('el("dd", {}, [scopes.join(", "), sendsCommands(scopes) ? el("span", { class: "fact-note", text: COMMANDS_NOTE }) : null])'));
+  assert.match(await read("styles.css"), /\.integration-facts \.fact-note \{ display: block; margin-top: 2px; color: var\(--muted\); \}/);
+});

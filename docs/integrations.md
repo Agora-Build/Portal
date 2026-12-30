@@ -262,6 +262,12 @@ sends one to an agent under the owner's own authority [Not built: Astation].
   - *agent.notify*: "Let this app's messages become work for an agent, handed to it when the agent is free. Also needs
     agent.message and agent.prompt, and your approval of the route on the host."
   - and a closing sentence: "All three need an upgraded Atem on the host."
+- **/ commands** have no scope of their own (Atem's rule). An integration may send an agent's own `/` commands, such as
+  `/model` or `/clear`, only when it holds Atem's prompt, interrupt, stop, launch and approval permissions, that is
+  `agent.prompt`, `agent.interrupt`, `agent.launch` and `agent.approve`; otherwise the host answers forbidden. The
+  Portal shows "Can also send / commands" under the scope boxes while all four are ticked, and under an integration's
+  scopes in its details [Built: Portal]. The admin site shows it under an integration's scopes too [Built: admin site].
+  Astation shows the same words in its review and access lists [Not built: Astation] (on a branch, not released).
 - Astation's native consent review shows the eight integration scopes and their prerequisites; existing grants gain
   nothing. Astation can also launch an agent natively (Connections → New Agent) from profiles approved on Atem [Built:
   Astation].
