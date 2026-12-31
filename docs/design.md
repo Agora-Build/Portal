@@ -659,15 +659,16 @@ plan's spaces (§3.5), is never listed, and has no map. It holds:
 - `projectId` (never the certificate) and its `appId`;
 - `epoch`, starting at 0;
 - the link's SHA-256 hash and `linkOn`;
-- the people: each with a random numeric `uid`, `name`, `role` (`owner` or `guest`), the owner's `screen` uid, a
-  `voice` uid, a lease, a lease expiry, and for a guest the hash of their guest token;
+- the people: each with a random numeric `uid`, `name`, `role` (`owner` or `guest`), a `voice` uid, a lease, a
+  lease expiry, and for a guest the hash of their guest token;
 - `createdAt`, `endedAt` and `endReason`.
 
 Nothing anybody says is kept.
 
 **Uids.** Every uid is a whole number from 1 to 2^32 − 1, random, unique within the room, and new for each room. A
 token is always for one uid, never 0 ("any user"). A person has their own uid and a `voice` uid. The voice AI that
-listens to them joins with the voice uid. The owner's entries also have a `screen` uid. Numeric uids are needed
+listens to them joins with the voice uid. The owner's shared screen goes out on the owner's own uid, the connection
+that carries their microphone, so it has no uid or token of its own. Numeric uids are needed
 because Agora can't mix string accounts and numeric uids in one channel, and Astation and the voice AI join with
 numbers.
 
@@ -677,8 +678,7 @@ a new channel, and the old tokens are useless there.
 
 **Tokens** are AccessToken2, signed with atem-core (§4) with the room's project. Every RTC token uses explicit
 privileges:
-- The owner's uid: join, audio and video, 30 minutes.
-- The owner's screen uid: join and video, 30 minutes.
+- The owner's uid: join, audio and video (the shared screen), 30 minutes.
 - A guest's uid: join and audio, 10 minutes.
 - A voice uid: join, audio and data, 30 minutes, with a Signaling login for the same uid as a string ("1203") in the
   same token.
@@ -740,13 +740,11 @@ Every error has the Portal's `{ error }` sentence (§7.4) and a `code` with the 
 ```
 { "id": "…", "lease": "…", "epoch": 3, "appId": "…", "channel": "ab-d-…", "linkOn": true,
   "owner": "Lee", "endsAt": null,
-  "me": { "uid": 1201, "token": "…", "expiresAt": 1798680000000,
-          "screen": { "uid": 1202, "token": "…", "expiresAt": 1798680000000 } },
-  "people": [ { "uid": 1201, "name": "Lee", "role": "owner", "screen": 1202, "voice": 1203 },
+  "me": { "uid": 1201, "token": "…", "expiresAt": 1798680000000 },
+  "people": [ { "uid": 1201, "name": "Lee", "role": "owner", "voice": 1203 },
               { "uid": 1301, "name": "Tom", "role": "guest", "voice": 1303 } ] }
 ```
 
-- `me.screen` appears only in an owner's entry.
 - `linkOn` appears only in an owner's entry.
 - `endsAt` is set while the room is ending because no owner is in it.
 - `guestToken` appears only in a guest's join answer.
@@ -764,10 +762,10 @@ lives. Browser POSTs keep the Portal's cross-site check.
 - Before joining, the page offers "Open in Astation" (`astation://stoa/j/<token>`, built from its own path) and "Get
   Astation".
 - It reuses `world/rtc-client.js` (devices, publishing, renewal) and the lease and heartbeat pattern of
-  `stoa/lease.js`. In a discussion room it finds screens from the roster, not from the `_screen` suffix.
+  `stoa/lease.js`. In a discussion room the roster says which uids are owners, whose video is the shared screen.
 - **Subscribing:**
   - audio only from the uids and voice uids in `people`;
-  - video only from an owner's `screen` uid;
+  - video only from uids whose `role` is `owner` (the shared screen);
   - nothing else is subscribed to, so nothing else costs or shows.
 - **Written words** come only from the voice uids, over the channel's data stream as Agora's voice AI sends them. A
   message comes in parts, `id|part|total|base64`; the parts together are Base64 of JSON:
