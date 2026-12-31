@@ -737,10 +737,13 @@ which the Portal reads as an Auth access token.
 | `DELETE /api/stoa/discussions/<id>/people/<uid>` | Owner | `{ epoch, link }`: the guest is out, a new epoch and a new link. Owner rows can't be taken out |
 | `POST /api/stoa/discussions/<id>/end` | Owner | `{ ended: true }` |
 | `POST /api/stoa/discussions/join` `{ token, name }` | Anyone with a link | 201: an entry, with `guestToken`; the browser also gets it as a cookie. 403 `link_off` (also an unknown or old link); 410 `ended`; 409 `full`; 422 `name`; 429 `too_many_tries` |
-| `POST /api/stoa/discussions/<id>/beat` `{ lease, epoch }` | Anyone in it | The entry. 410 with `{ reason }`: `ended`, `taken_out` or `lost` |
+| `POST /api/stoa/discussions/<id>/beat` `{ lease, epoch }` | Anyone in it | The entry. 410 with `code` `ended`, `taken_out` or `lost`; with `ended`, also `reason`: `ended_by_owner`, `owner_left` or `project` |
 | `POST /api/stoa/discussions/<id>/leave` `{ lease }` | Anyone in it | 204 |
 
-Every error has the Portal's `{ error }` sentence (§7.4) and a `code` with the values above.
+Every error is the Portal's `{ error }` (§7.4): `error` is a sentence for people, and `code` carries the value above
+for programs, for example `{ "error": "You already have an open discussion room.", "code": "room_open", "id": "…" }`
+or `{ "error": "This discussion has ended.", "code": "ended", "reason": "project" }`. Programs read `code`, never
+`error`.
 
 **An entry:**
 
