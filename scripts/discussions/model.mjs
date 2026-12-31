@@ -13,6 +13,8 @@ export const LIMITS = Object.freeze({
   joinTries: 20,
   joinWindowMs: 600000,
   ownerPerMinute: 60,
+  guestPerMinute: 30,
+  guestAddressPerMinute: 240,
 });
 
 // Random, from 1 to 2^31 - 1 (the Station refuses larger) and not yet in the room; 0 would mean "any user" in a token.

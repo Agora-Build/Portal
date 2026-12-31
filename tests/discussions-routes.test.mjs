@@ -152,9 +152,13 @@ test("a guest joins from the browser with a cookie, and from an app with X-Stoa-
   assert.equal((await ok(await call(app, v1("/" + id + "/beat"), { guest: ann.guestToken, data: { lease: ann.lease, epoch: 0 } }))).me.uid, ann.me.uid);
   await refused(await call(app, v1("/" + id + "/beat"), { cookie: "stoa_guest=" + ann.guestToken, data: { lease: ann.lease, epoch: 0 } }), 401, "guest");
   await refused(await call(app, v1("/" + id + "/leave"), { data: { lease: ann.lease } }), 401, "guest");
-  // A token without stoa:rooms doesn't make the caller an owner: the header still says who they are.
-  const credits = await tokenFor(app, "credits");
-  assert.equal((await ok(await call(app, v1("/" + id + "/beat"), { bearer: credits.bearer, guest: ann.guestToken, data: { lease: ann.lease, epoch: 0 } }))).me.uid, ann.me.uid);
+  // X-Stoa-Guest says who the caller is even beside a token, with stoa:rooms or without: an app that is a guest in
+  // somebody else's room.
+  for (const scope of ["stoa:rooms", "credits"]) {
+    const other = await tokenFor(app, scope);
+    const asGuest = await ok(await call(app, v1("/" + id + "/beat"), { bearer: other.bearer, guest: ann.guestToken, data: { lease: ann.lease, epoch: 0 } }));
+    assert.deepEqual([asGuest.me.uid, "linkOn" in asGuest], [ann.me.uid, false], scope);
+  }
   // Leaving answers 204 with nothing in it, on both paths.
   for (const [path, who, lease] of [[v1("/" + id + "/leave"), { guest: ann.guestToken }, ann.lease], [browser("/" + id + "/leave"), { cookie }, tom.lease]]) {
     const left = await call(app, path, { ...who, data: { lease } });
@@ -190,6 +194,24 @@ test("joining is limited to 20 tries in 10 minutes per client address and per li
   await refused(await from("198.51.100.200", { token: "y".repeat(32), name: "Ann" }), 403, "link_off");
   // The browser's path shares the same limits.
   await refused(await call(app, browser("/join"), { data: { token, name: "Ann" }, headers: { "X-Forwarded-For": "192.0.2.9" } }), 429, "too_many_tries");
+});
+
+test("a guest's beats and leaves are limited to 30 a minute per guest token and 240 a minute per client address", async (t) => {
+  const app = await start(t, { server: { trustProxy: "1" } });
+  const { id, token } = await openRoom(app);
+  const as = (address, path, guest, data) => call(app, path, { guest, data, headers: { "X-Forwarded-For": address } });
+  const tom = await ok(await as("203.0.113.1", v1("/join"), undefined, { token, name: "Tom" }), 201);
+  const ann = await ok(await as("203.0.113.1", v1("/join"), undefined, { token, name: "Ann" }), 201);
+  // One guest token: beats and leaves share its minute, on either path, from any address.
+  for (let n = 0; n < 29; n++) await ok(await as("198.51.100." + n, v1("/" + id + "/beat"), tom.guestToken, { lease: tom.lease, epoch: 0 }));
+  await ok(await call(app, browser("/" + id + "/beat"), { cookie: "stoa_guest=" + tom.guestToken, data: { lease: tom.lease, epoch: 0 } }));
+  await refused(await as("198.51.100.99", v1("/" + id + "/beat"), tom.guestToken, { lease: tom.lease, epoch: 0 }), 429, "too_many_tries");
+  await refused(await as("198.51.100.99", v1("/" + id + "/leave"), tom.guestToken, { lease: tom.lease }), 429, "too_many_tries");
+  await ok(await as("198.51.100.99", v1("/" + id + "/beat"), ann.guestToken, { lease: ann.lease, epoch: 0 }));
+  // One address: its 241st guest request is refused, whatever guest token it sends.
+  for (let n = 0; n < 240; n++) await refused(await as("192.0.2.1", v1("/" + id + "/beat"), "unknown-" + n, { lease: "x", epoch: 0 }), 410, "lost");
+  await refused(await as("192.0.2.1", v1("/" + id + "/beat"), ann.guestToken, { lease: ann.lease, epoch: 0 }), 429, "too_many_tries");
+  await ok(await as("192.0.2.2", v1("/" + id + "/beat"), ann.guestToken, { lease: ann.lease, epoch: 0 }));
 });
 
 test("the owner's requests are limited to 60 a minute per account", async (t) => {

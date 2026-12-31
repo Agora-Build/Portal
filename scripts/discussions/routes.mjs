@@ -6,7 +6,7 @@ import { LIMITS, hashToken } from "./model.mjs";
 
 const SCOPE = "stoa:rooms";
 const ROOM = /^\/api\/stoa\/discussions\/([0-9a-f-]{36})\/(enter|voices|end|beat|leave|link|people\/([0-9]{1,10}))$/;
-const OWNER_WINDOW_MS = 60000;
+const MINUTE_MS = 60000;
 const COOKIE_MAX_AGE_S = 43200;
 
 export const discussionPath = (path) => path === "/api/stoa/discussions" || path.startsWith("/api/stoa/discussions/");
@@ -39,15 +39,18 @@ export async function handleDiscussions({ path, method, versioned, read, caller,
     if (!caller) throw needsToken();
     let sub;
     try { sub = scoped(SCOPE); } catch (error) { throw Object.assign(error, { details: { code: "insufficient_scope" } }); }
-    tries("discussion-owner:" + sub, LIMITS.ownerPerMinute, OWNER_WINDOW_MS);
+    tries("discussion-owner:" + sub, LIMITS.ownerPerMinute, MINUTE_MS);
     return sub;
   };
-  // On beat and leave, a token with stoa:rooms is the owner's device. Anybody else is a guest, by the header under
-  // /api/v1 and by the cookie without it; a guest is never given an ownerId.
+  // On beat and leave the caller is a guest by the header under /api/v1, also beside an access token (an app that is a
+  // guest in somebody else's room), and by the cookie without the version. Otherwise a token with stoa:rooms is the
+  // owner's device. A guest is never given an ownerId; guests' requests are limited per guest token and per address.
   const who = () => {
-    if (caller?.scopes.includes(SCOPE)) return { ownerId: owner() };
     const guestToken = versioned ? guestHeader : cookieToken;
+    if (!guestToken && caller?.scopes.includes(SCOPE)) return { ownerId: owner() };
     if (typeof guestToken !== "string" || !guestToken) throw needsGuest();
+    tries("discussion-ip:" + ip, LIMITS.guestAddressPerMinute, MINUTE_MS);
+    tries("discussion-guest:" + hashToken(guestToken), LIMITS.guestPerMinute, MINUTE_MS);
     return { guestToken };
   };
 
