@@ -145,7 +145,7 @@ export function createStore(seedFile, storageFile, { now = Date.now, persistence
       if (used) log("Portal state moved to version " + STATE_VERSION + " (auth.agora.build ab… account IDs): removed " + plural(counts.accounts, "account") + ", " + plural(counts.profiles, "account profile") + ", " + plural(counts.sessions, "session") + ", " + plural(counts.codes, "authorization code") + ", " + plural(counts.grants, "grant") + ", " + plural(counts.links, "pending link") + ", " + plural(counts.spaces, "space") + ", " + plural(counts.orders, "order") + " and " + counts.entries + (counts.entries === 1 ? " ledger entry" : " ledger entries") + "; kept " + plural((state.people || []).length, "profile") + " and " + plural((state.rooms || []).length, "room") + ".");
     }
     state.accounts ||= []; state.sessions ||= []; state.authTransactions ||= [];
-    state.people ||= []; state.rooms ||= []; state.radar ||= {}; state.spaces ||= []; state.spaceLeases ||= [];
+    state.people ||= []; state.rooms ||= []; state.radar ||= {}; state.spaces ||= []; state.spaceLeases ||= []; state.discussions ||= [];
     return state;
   };
   async function load() {
