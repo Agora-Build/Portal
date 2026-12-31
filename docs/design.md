@@ -698,9 +698,16 @@ link on, and taking somebody out. Turning it on again makes a new one. Taking a 
 they can't come back with the old one, and the people inside notice nothing. Every link of a room stops when the room
 ends.
 
-**Names.** Trimmed and NFC-normalized, 1 to 40 characters. No Cc or Cf characters (this covers direction marks and
-zero-width signs) and no line or paragraph separators. A name already in the room gets " 2", " 3" and so on. The
-owner's name is their account's name, or "the owner" if it has none.
+**Names.** NFC-normalized, then cleaned rather than refused:
+- Taken out: control characters (Cc), the direction marks and overrides (U+200E, U+200F, U+061C, U+202A to U+202E,
+  U+2066 to U+2069), zero-width spaces and the byte order mark (U+200B, U+2060, U+FEFF), line and paragraph separators,
+  and private-use characters.
+- Kept: the zero-width joiner and non-joiner (U+200D, U+200C) and the emoji tag characters (U+E0020 to U+E007F), which
+  emoji and some scripts need.
+- Then trimmed, with inner runs of spaces made one. 1 to 40 characters must remain, else the join answers 422 `name`.
+- A name already in the room gets " 2", " 3" and so on. The whole stays within 40 characters: the name is shortened,
+  by whole characters, to make room.
+- The owner's name is their account's name, cleaned the same way, or "the owner" if it has none.
 
 **Limits:**
 - One open room per account at a time.
