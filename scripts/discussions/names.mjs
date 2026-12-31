@@ -15,12 +15,17 @@ export function cleanName(input) {
   return !INVISIBLE.test(name) && [...name].length <= NAME_MAX ? name : null;
 }
 
-// "Tom", "Tom 2", "Tom 3"; the name is shortened to make room for the number.
+const graphemes = new Intl.Segmenter("und", { granularity: "grapheme" });
+
+// "Tom", "Tom 2", "Tom 3". To make room for the number the name loses whole grapheme clusters from its end, so an emoji
+// or a flag is never cut in two; a name that is one long cluster gives way to the number alone.
 export function uniqueName(name, taken) {
   let candidate = name;
   for (let n = 2; taken.includes(candidate); n++) {
     const suffix = " " + n;
-    candidate = [...name].slice(0, NAME_MAX - suffix.length).join("").trimEnd() + suffix;
+    const clusters = Array.from(graphemes.segment(name), ({ segment }) => segment);
+    while ([...clusters.join("")].length > NAME_MAX - suffix.length) clusters.pop();
+    candidate = (clusters.join("").trimEnd() + suffix).trimStart();
   }
   return candidate;
 }

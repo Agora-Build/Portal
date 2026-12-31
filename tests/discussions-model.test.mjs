@@ -65,6 +65,27 @@ test("shortening a numbered name leaves no double space", () => {
   const name = "x".repeat(37) + " yz";
   assert.equal(uniqueName(name, [name]), "x".repeat(37) + " 2");
 });
+test("shortening a numbered name never cuts a ZWJ sequence", () => {
+  const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}";
+  const name = family.repeat(8);
+  assert.equal(length(name), 40);
+  assert.equal(uniqueName(name, [name]), family.repeat(7) + " 2");
+});
+test("shortening a numbered name never cuts a flag tag sequence", () => {
+  const flag = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+  const first = flag.repeat(5) + "abcde";
+  assert.equal(uniqueName(first, [first]), flag.repeat(5) + "abc 2");
+  const last = "abcde" + flag.repeat(5);
+  assert.equal(length(last), 40);
+  assert.equal(uniqueName(last, [last]), "abcde" + flag.repeat(4) + " 2");
+});
+test("a name that is one long cluster gives way to the number alone", () => {
+  const name = "a" + "\u0300".repeat(39);
+  const taken = [cleanName(name)];
+  assert.equal(length(taken[0]), 39);
+  assert.equal(uniqueName(taken[0], taken), "2");
+  assert.equal(uniqueName(taken[0], [...taken, "2"]), "3");
+});
 
 test("the limits are the agreed ones and can't be changed", () => {
   assert.deepEqual(LIMITS, { guests: 7, roomsPerDay: 10, leaseMs: 60000, ownerGoneMs: 300000, neverEnteredMs: 300000, purgeMs: 172800000, renewBelowS: 180, ttl: { owner: 1800, guest: 600, voice: 1800 }, joinTries: 20, joinWindowMs: 600000, ownerPerMinute: 60 });
