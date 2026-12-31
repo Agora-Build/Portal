@@ -665,7 +665,8 @@ plan's spaces (§3.5), is never listed, and has no map. It holds:
 
 Nothing anybody says is kept.
 
-**Uids.** Every uid is a whole number from 1 to 2^32 − 1, random, unique within the room, and new for each room. A
+**Uids.** Every uid is a whole number from 1 to 2147483647 (2^31 − 1, the largest the Station takes), random, unique
+within the room, and new for each room. A
 token is always for one uid, never 0 ("any user"). A person has their own uid and a `voice` uid. The voice AI that
 listens to them joins with the voice uid. The owner's shared screen goes out on the owner's own uid, the connection
 that carries their microphone, so it has no uid or token of its own. Numeric uids are needed
@@ -699,12 +700,14 @@ they can't come back with the old one, and the people inside notice nothing. Eve
 ends.
 
 **Names.** NFC-normalized, then cleaned rather than refused:
-- Taken out: control characters (Cc), the direction marks and overrides (U+200E, U+200F, U+061C, U+202A to U+202E,
-  U+2066 to U+2069), zero-width spaces and the byte order mark (U+200B, U+2060, U+FEFF), line and paragraph separators,
-  and private-use characters.
+- Taken out: control characters (Cc), every invisible format character (Cf: among them the direction marks and
+  overrides U+200E, U+200F, U+061C, U+202A to U+202E and U+2066 to U+2069, the zero-width spaces and byte order mark
+  U+200B, U+2060 and U+FEFF, and the soft hyphen), lone surrogates, line and paragraph separators, and private-use
+  characters.
 - Kept: the zero-width joiner and non-joiner (U+200D, U+200C) and the emoji tag characters (U+E0020 to U+E007F), which
   emoji and some scripts need.
-- Then trimmed, with inner runs of spaces made one. 1 to 40 characters must remain, else the join answers 422 `name`.
+- Then NFC-normalized again, trimmed, with inner runs of spaces made one. 1 to 40 characters must remain, and at least
+  one of them visible (not only joiners, tag characters and spaces), else the join answers 422 `name`.
 - A name already in the room gets " 2", " 3" and so on. The whole stays within 40 characters: the name is shortened,
   by whole characters, to make room.
 - The owner's name is their account's name, cleaned the same way, or "the owner" if it has none.
