@@ -62,7 +62,7 @@ async function formBody(request) {
   return new URLSearchParams(content);
 }
 // Bearer failures carry RFC 6750 WWW-Authenticate headers.
-const invalidToken = (message = "A valid auth.agora.build access token is required.") => Object.assign(new AppError(401, message), { headers: { "WWW-Authenticate": 'Bearer error="invalid_token"' } });
+const invalidToken = (message = "A valid auth.agora.build access token is required.") => Object.assign(new AppError(401, message, { code: "invalid_token" }), { headers: { "WWW-Authenticate": 'Bearer error="invalid_token"' } });
 const insufficientScope = (scope) => Object.assign(new AppError(403, "This access token needs the " + scope + " scope."), { headers: { "WWW-Authenticate": 'Bearer error="insufficient_scope", scope="' + scope + '"' } });
 const browserOnly = () => new AppError(403, "This feature needs a browser session on the Agora.Build website; access tokens are not accepted here.");
 // Reads that need no caller; a valid access token is allowed on them but changes nothing.
@@ -493,7 +493,7 @@ export function createAppServer(directory = root, options = {}) {
           json(response, handled.status, handled.body);
         } else if (discussionPath(path)) {
           const handled = await handleDiscussions({
-            path, method: request.method, versioned, read: () => body(request), caller, scoped, guestHeader: request.headers["x-stoa-guest"],
+            path, method: request.method, versioned, read: () => body(request), caller, scoped, invalidToken, guestHeader: request.headers["x-stoa-guest"],
             guestCookie: cookieValue(request, guestCookieName(secure)), secure, discussions, limit, ip: clientAddress(request)
           });
           if (!handled) throw new AppError(404, "This page or service was not found.");

@@ -85,9 +85,15 @@ test("an owner makes a room under /api/v1 with stoa:rooms, and only there", asyn
   const scope = await call(app, v1(""), { bearer: credits.bearer, data: { projectId: "p1" } });
   assert.match(scope.headers.get("www-authenticate"), /error="insufficient_scope", scope="stoa:rooms"/);
   await refused(scope, 403, "insufficient_scope");
-  const none = await call(app, v1(""), { data: { projectId: "p1" } });
-  assert.match(none.headers.get("www-authenticate"), /^Bearer/);
-  await refused(none, 401, "invalid_token");
+  // No token, a token that isn't one, and an expired one: the same 401.
+  const expired = await app.fake.issueAccessToken({ sub: owner.sub, scope: "stoa:rooms", exp: Math.floor(Date.now() / 1000) - 120 });
+  for (const bearer of [undefined, "not-a-jwt", expired]) {
+    for (const [path, method] of [["", "POST"], ["/" + made.id + "/enter", "POST"], ["/" + made.id + "/people/12", "DELETE"]]) {
+      const response = await call(app, v1(path), { method, bearer, ...(method === "POST" ? { data: { projectId: "p1" } } : {}) });
+      assert.equal(response.headers.get("www-authenticate"), 'Bearer error="invalid_token"', String(bearer).slice(0, 12) + " " + path);
+      await refused(response, 401, "invalid_token");
+    }
+  }
   // Without the version, the owner's routes don't exist, with a token or without one.
   assert.equal((await call(app, browser(""), { bearer: owner.bearer, data: { projectId: "p1" } })).status, 404);
   assert.equal((await call(app, browser(""), { data: { projectId: "p1" } })).status, 404);

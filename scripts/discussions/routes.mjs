@@ -23,20 +23,19 @@ export function discussionsPerDay(value, log = () => {}) {
   return LIMITS.roomsPerDay;
 }
 
-const needsToken = () => Object.assign(new AppError(401, "Discussion rooms need an auth.agora.build access token.", { code: "invalid_token" }), { headers: { "WWW-Authenticate": 'Bearer error="invalid_token"' } });
 const needsGuest = () => new AppError(401, "Join this discussion through its link first.", { code: "guest" });
 
 // Maps HTTP requests to the discussions service. Returns null when the request is not a discussion route; a 204 has no
-// body. `caller` is the verified access token (serve.mjs takes one only under /api/v1); `guestHeader` and `guestCookie`
-// are the guest token as the app and the browser send it.
-export async function handleDiscussions({ path, method, versioned, read, caller, scoped, guestHeader, guestCookie: cookieToken, secure, discussions, limit, ip }) {
+// body. `caller` is the verified access token (serve.mjs takes one only under /api/v1, and refuses a bad one with
+// `invalidToken` before this); `guestHeader` and `guestCookie` are the guest token as the app and the browser send it.
+export async function handleDiscussions({ path, method, versioned, read, caller, scoped, invalidToken, guestHeader, guestCookie: cookieToken, secure, discussions, limit, ip }) {
   if (!discussionPath(path)) return null;
   // A limit's 429 tells the apps that tries ran out; the service's own 429 (daily_limit) keeps its code.
   const tries = (key, max, ms) => {
     try { limit(key, max, ms); } catch (error) { throw error.status === 429 ? new AppError(429, error.message, { code: "too_many_tries" }) : error; }
   };
   const owner = () => {
-    if (!caller) throw needsToken();
+    if (!caller) throw invalidToken("Discussion rooms need an auth.agora.build access token.");
     let sub;
     try { sub = scoped(SCOPE); } catch (error) { throw Object.assign(error, { details: { code: "insufficient_scope" } }); }
     tries("discussion-owner:" + sub, LIMITS.ownerPerMinute, MINUTE_MS);
