@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { AppError, createStore } from "../scripts/store.mjs";
-import { decodeToken } from "../scripts/atem-core.mjs";
+import { AppError, createStore, migrateState, removeParticipants } from "../scripts/store.mjs";
+import { decodeToken, verifyTokenSignature } from "../scripts/atem-core.mjs";
 import { channelFor, hashToken } from "../scripts/discussions/model.mjs";
 import { createDiscussions } from "../scripts/discussions/service.mjs";
 
@@ -47,11 +47,13 @@ async function setup(t, { name = "Lee", random, roomsPerDay } = {}) {
 
 // Lets other work run until `ready()` holds.
 const until = async (ready) => { while (!ready()) await new Promise((resolve) => setImmediate(resolve)); };
-// Counts the store's snapshots that have been read, so a test knows when every request has got past its first one.
-function countReads(store) {
-  const read = store.snapshot, counter = { reads: 0 };
-  store.snapshot = async () => { const state = await read(); counter.reads++; return state; };
-  return counter;
+// Counts the store's reads and writes. A read waits for `hold` (a promise, when set) before it answers, so a test can let
+// other work happen between a request's look at the room and what it does next.
+function watch(store) {
+  const { snapshot, transaction } = store, seen = { reads: 0, writes: 0, hold: null };
+  store.snapshot = async () => { const state = await snapshot(); seen.reads++; await seen.hold; return state; };
+  store.transaction = (change) => { seen.writes++; return transaction(change); };
+  return seen;
 }
 
 test("making a room answers its link and keeps neither the certificate nor the link", async (t) => {
@@ -65,7 +67,7 @@ test("making a room answers its link and keeps neither the certificate nor the l
   const stored = JSON.stringify(state);
   assert.equal(stored.includes(certificate), false);
   assert.equal(stored.includes(linkToken(made.link)), false);
-  assert.deepEqual(state.discussions, [{ id: made.id, ownerId, projectId: "p1", appId, epoch: 0, linkHash: hashToken(linkToken(made.link)), createdAt: 1800000000000, endedAt: null, endReason: null, ownerLeftAt: null, removed: [], people: [] }]);
+  assert.deepEqual(state.discussions, [{ id: made.id, ownerId, projectId: "p1", appId, epoch: 0, linkHash: hashToken(linkToken(made.link)), createdAt: 1800000000000, endedAt: null, endReason: null, removed: [], people: [] }]);
   await assert.rejects(discussions.create(ownerId, { projectId: "p1" }), failure(409, "room_open", { id: made.id }));
   assert.equal(connections.calls, 1);
   // Another account may have its own room at the same time.
@@ -75,7 +77,7 @@ test("making a room answers its link and keeps neither the certificate nor the l
 test("an owner makes at most the day's limit of rooms per UTC day, ended or not", async (t) => {
   const { store, discussions, clock, endRoom } = await setup(t);
   await store.transaction((state) => {
-    for (let n = 0; n < 10; n++) state.discussions.push({ id: "00000000-0000-4000-8000-00000000000" + n, ownerId, projectId: "p1", appId, epoch: 0, linkHash: null, createdAt: clock.now - n * 60000, endedAt: clock.now, endReason: "ended_by_owner", ownerLeftAt: null, removed: [], people: [] });
+    for (let n = 0; n < 10; n++) state.discussions.push({ id: "00000000-0000-4000-8000-00000000000" + n, ownerId, projectId: "p1", appId, epoch: 0, linkHash: null, createdAt: clock.now - n * 60000, endedAt: clock.now, endReason: "ended_by_owner", removed: [], people: [] });
   });
   await assert.rejects(discussions.create(ownerId, { projectId: "p1" }), failure(429, "daily_limit"));
   clock.now = Date.UTC(2027, 0, 16); // the next UTC day
@@ -248,7 +250,7 @@ test("after a restart, beats at the same moment fetch the certificate once, and 
     discussions.beat(id, { ownerId }, { lease: entry.lease, epoch: 0 }),
     discussions.beat(id, { guestToken: guest.guestToken }, { lease: guest.entry.lease, epoch: 0 }),
   ]);
-  const counter = countReads(store);
+  const counter = watch(store);
   // Console answers only once both beats have read the room, so both are waiting for the certificate at once.
   const atOnce = async (discussions) => {
     let open;
@@ -352,4 +354,326 @@ test("leaving ends the lease, frees the seat and the name", async (t) => {
   assert.notEqual(again.entry.me.uid, tom.entry.me.uid);
   await discussions.leave(id, { ownerId }, { lease: owner.lease });
   await assert.rejects(discussions.beat(id, { ownerId }, { lease: owner.lease, epoch: 0 }), failure(410, "lost"));
+});
+
+const byOwner = failure(410, "ended", { reason: "ended_by_owner" });
+const voiceToken = (token, uid, channel) => assert.deepEqual(decodeToken(token).services, [
+  { service_type: 1, privileges: { 1: 1800, 2: 1800, 4: 1800 }, details: { kind: "rtc", channel, account: String(uid) } },
+  { service_type: 2, privileges: { 1: 1800 }, details: { kind: "rtm", user_id: String(uid) } },
+]);
+
+test("voices answer, for each named person now in the room, a token for their voice uid", async (t) => {
+  const { discussions, clock, open, join } = await setup(t);
+  const { id, token, entry } = await open();
+  const tom = await join(token, "Tom"), ann = await join(token, "Ann"), bo = await join(token, "Bo");
+  await discussions.leave(id, { guestToken: ann.guestToken }, { lease: ann.entry.lease });
+  // Bo's lease runs out; the owner's and Tom's go on.
+  clock.now += 59000;
+  await discussions.beat(id, { ownerId }, { lease: entry.lease, epoch: 0 });
+  await discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 });
+  clock.now += 2000;
+  const [lee, tomRow] = tom.entry.people;
+  const answer = await discussions.voices(ownerId, id, { people: [tomRow.uid, lee.uid, ann.entry.me.uid, bo.entry.me.uid, tomRow.voice, 12345] });
+  assert.deepEqual(Object.keys(answer), ["epoch", "appId", "channel", "voices"]);
+  assert.deepEqual([answer.epoch, answer.appId, answer.channel], [0, appId, entry.channel]);
+  assert.deepEqual(answer.voices.map(({ uid, hears, name }) => ({ uid, hears, name })), [{ uid: lee.voice, hears: lee.uid, name: "Lee" }, { uid: tomRow.voice, hears: tomRow.uid, name: "Tom" }]);
+  for (const voice of answer.voices) {
+    assert.deepEqual(Object.keys(voice), ["uid", "hears", "name", "token", "expiresAt"]);
+    assert.equal(voice.expiresAt, clock.now + 1800000);
+    voiceToken(voice.token, voice.uid, entry.channel);
+    assert.equal(verifyTokenSignature(voice.token, certificate), true);
+  }
+  assert.deepEqual(await discussions.voices(ownerId, id, { people: [] }), { epoch: 0, appId, channel: entry.channel, voices: [] });
+  await assert.rejects(discussions.voices(otherId, id, { people: [lee.uid] }), failure(404, "not_found"));
+  for (const people of [undefined, null, lee.uid, String(lee.uid), [String(lee.uid)], [1.5], [Number.NaN], Array(9).fill(lee.uid), {}]) await assert.rejects(discussions.voices(ownerId, id, { people }), failure(422, "bad_request"), String(people));
+  await assert.rejects(discussions.voices(ownerId, id), failure(422, "bad_request"));
+  assert.equal((await discussions.voices(ownerId, id, { people: Array(8).fill(lee.uid) })).voices.length, 1);
+});
+
+test("the link turns off, and turning it on makes a new one each time", async (t) => {
+  const { store, discussions, open, join } = await setup(t);
+  const { id, token, entry } = await open();
+  assert.deepEqual(await discussions.setLink(ownerId, id, { on: false }), { link: null, linkOn: false });
+  assert.equal((await store.snapshot()).discussions[0].linkHash, null);
+  await assert.rejects(join(token, "Tom"), failure(403, "link_off"));
+  assert.equal((await discussions.beat(id, { ownerId }, { lease: entry.lease, epoch: 0 })).linkOn, false);
+  const first = await discussions.setLink(ownerId, id, { on: true });
+  assert.deepEqual(Object.keys(first), ["link", "linkOn"]);
+  assert.match(first.link, /^https:\/\/agora\.build\/stoa\/j\/[A-Za-z0-9_-]{32}$/);
+  assert.equal(first.linkOn, true);
+  await assert.rejects(join(token, "Tom"), failure(403, "link_off"));
+  assert.equal((await discussions.beat(id, { ownerId }, { lease: entry.lease, epoch: 0 })).linkOn, true);
+  // Turning it on while it is on makes a new one too, and the one before stops.
+  const second = await discussions.setLink(ownerId, id, { on: true });
+  assert.notEqual(second.link, first.link);
+  await assert.rejects(join(linkToken(first.link), "Tom"), failure(403, "link_off"));
+  assert.equal((await join(linkToken(second.link), "Tom")).entry.people.at(-1).name, "Tom");
+  const stored = JSON.stringify(await store.snapshot());
+  for (const link of [first.link, second.link]) assert.equal(stored.includes(linkToken(link)), false);
+  for (const on of [undefined, null, "true", 1, 0]) await assert.rejects(discussions.setLink(ownerId, id, { on }), failure(422, "bad_request"), String(on));
+  await assert.rejects(discussions.setLink(ownerId, id), failure(422, "bad_request"));
+  await assert.rejects(discussions.setLink(otherId, id, { on: false }), failure(404, "not_found"));
+});
+
+test("taking a guest out moves everybody else to a new channel, and the old link stops", async (t) => {
+  const { store, discussions, open, join } = await setup(t);
+  const { id, token, entry: owner } = await open();
+  const tom = await join(token, "Tom"), ann = await join(token, "Ann");
+  const out = await discussions.takeOut(ownerId, id, tom.entry.me.uid);
+  assert.deepEqual(Object.keys(out), ["epoch", "link"]);
+  assert.equal(out.epoch, 1);
+  assert.match(out.link, /^https:\/\/agora\.build\/stoa\/j\/[A-Za-z0-9_-]{32}$/);
+  // The guest taken out hears so, before anything about their lease.
+  const takenOut = failure(410, "taken_out");
+  await assert.rejects(discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 }), takenOut);
+  await assert.rejects(discussions.beat(id, { guestToken: tom.guestToken }, { lease: "x".repeat(43), epoch: 0 }), takenOut);
+  await assert.rejects(discussions.leave(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease }), takenOut);
+  await assert.rejects(join(token, "Tom"), failure(403, "link_off"));
+  // Everybody else's next beat with the old epoch carries the new channel and a token for it.
+  const channel = channelFor(secret, id, 1);
+  assert.notEqual(channel, owner.channel);
+  const moved = await discussions.beat(id, { ownerId }, { lease: owner.lease, epoch: 0 });
+  assert.deepEqual([moved.epoch, moved.channel], [1, channel]);
+  assert.deepEqual(privileges(moved.me.token), [{ privileges: { 1: 1800, 2: 1800, 3: 1800 }, account: String(owner.me.uid), channel }]);
+  assert.deepEqual(moved.people.map(({ name }) => name), ["Lee", "Ann"]);
+  const guest = await discussions.beat(id, { guestToken: ann.guestToken }, { lease: ann.entry.lease, epoch: 0 });
+  assert.deepEqual(privileges(guest.me.token), [{ privileges: { 1: 600, 2: 600 }, account: String(ann.entry.me.uid), channel }]);
+  assert.equal((await discussions.voices(ownerId, id, { people: [ann.entry.me.uid] })).channel, channel);
+  const [room] = (await store.snapshot()).discussions;
+  assert.deepEqual(room.removed, [hashToken(tom.guestToken)]);
+  assert.equal(room.people.some(({ uid }) => uid === tom.entry.me.uid), false);
+  assert.equal(room.linkHash, hashToken(linkToken(out.link)));
+  assert.ok(await join(linkToken(out.link), "Bo"));
+  // With the link off, taking out keeps it off.
+  await discussions.setLink(ownerId, id, { on: false });
+  assert.deepEqual(await discussions.takeOut(ownerId, id, ann.entry.me.uid), { epoch: 2, link: null });
+  assert.equal((await store.snapshot()).discussions[0].linkHash, null);
+  // The owner's rows stay; only people in the room can be taken out, and only by its owner.
+  const second = await discussions.enter(ownerId, id);
+  for (const uid of [owner.me.uid, second.me.uid]) await assert.rejects(discussions.takeOut(ownerId, id, uid), failure(403, "owner"));
+  for (const uid of [tom.entry.me.uid, owner.people[0].voice, 12345, String(second.people.at(-1).uid), undefined]) await assert.rejects(discussions.takeOut(ownerId, id, uid), failure(404, "not_found"), String(uid));
+  await assert.rejects(discussions.takeOut(otherId, id, second.people.at(-1).uid), failure(404, "not_found"));
+});
+
+test("ending a room sends everybody out, stops its link and drops its certificate", async (t) => {
+  const { store, discussions, connections, held, open, join } = await setup(t);
+  const { id, token, entry: owner } = await open();
+  const tom = await join(token, "Tom");
+  await assert.rejects(discussions.end(otherId, id), failure(404, "not_found"));
+  assert.equal(held.has(id), true);
+  assert.deepEqual(await discussions.end(ownerId, id), { ended: true });
+  assert.equal(held.has(id), false);
+  const calls = connections.calls;
+  await assert.rejects(discussions.beat(id, { ownerId }, { lease: owner.lease, epoch: 0 }), byOwner);
+  await assert.rejects(discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 }), byOwner);
+  await assert.rejects(discussions.leave(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease }), byOwner);
+  await assert.rejects(join(token, "Ann"), byOwner);
+  await assert.rejects(discussions.enter(ownerId, id), byOwner);
+  await assert.rejects(discussions.voices(ownerId, id, { people: [owner.me.uid] }), byOwner);
+  await assert.rejects(discussions.setLink(ownerId, id, { on: true }), byOwner);
+  await assert.rejects(discussions.takeOut(ownerId, id, tom.entry.me.uid), byOwner);
+  await assert.rejects(discussions.end(ownerId, id), byOwner);
+  // Another account hears only that the room has ended, as for any room no longer kept.
+  await assert.rejects(discussions.voices(otherId, id, { people: [] }), byOwner);
+  assert.equal(connections.calls, calls);
+  assert.equal(held.has(id), false);
+  const [room] = (await store.snapshot()).discussions;
+  assert.deepEqual([room.endedAt, room.endReason, room.people, room.removed, room.linkHash], [1800000000000, "ended_by_owner", [], [], hashToken(token)]);
+});
+
+test("a certificate that arrives after its room ended is not kept", async (t) => {
+  const { store, connections, open, restart } = await setup(t);
+  const seen = watch(store);
+  // The owner ends the room while a beat's fetch is under way.
+  const first = await open();
+  let { discussions, held } = restart();
+  const answer = Promise.withResolvers();
+  connections.gate = answer.promise;
+  const calls = connections.calls;
+  const during = discussions.beat(first.id, { ownerId }, { lease: first.entry.lease, epoch: 0 });
+  await until(() => connections.calls > calls);
+  await discussions.end(ownerId, first.id);
+  answer.resolve();
+  await assert.rejects(during, byOwner);
+  assert.equal(held.has(first.id), false);
+  connections.gate = null;
+  // A beat that looked at the room before it ended asks for the certificate only after.
+  const second = await open();
+  ({ discussions, held } = restart());
+  const looked = Promise.withResolvers();
+  seen.hold = looked.promise;
+  const reads = seen.reads;
+  const stale = discussions.beat(second.id, { ownerId }, { lease: second.entry.lease, epoch: 0 });
+  await until(() => seen.reads > reads);
+  seen.hold = null;
+  await discussions.end(ownerId, second.id);
+  looked.resolve();
+  await assert.rejects(stale, byOwner);
+  assert.equal(held.has(second.id), false);
+});
+
+test("with no owner lease running, entries say when the room ends, and an owner entering clears it", async (t) => {
+  const { discussions, clock, open, join } = await setup(t);
+  const { id, token, entry: owner } = await open();
+  const tom = await join(token, "Tom");
+  const beat = async () => (await discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 })).endsAt;
+  assert.equal(await beat(), null);
+  clock.now += 10000;
+  await discussions.leave(id, { ownerId }, { lease: owner.lease });
+  const left = clock.now;
+  assert.equal(await beat(), left + 300000);
+  clock.now += 20000;
+  assert.equal((await join(token, "Ann")).entry.endsAt, left + 300000);
+  const back = await discussions.enter(ownerId, id), entered = clock.now;
+  assert.equal(back.endsAt, null);
+  assert.equal(await beat(), null);
+  // This time the owner's lease runs out without a leave: the five minutes count from when it ended.
+  clock.now += 50000;
+  assert.equal(await beat(), null);
+  clock.now += 20000;
+  assert.equal(await beat(), entered + 60000 + 300000);
+});
+
+test("a room ends with owner_left 300 seconds after its last owner lease ended", async (t) => {
+  const { store, discussions, held, clock, open, join } = await setup(t);
+  const { id, token, entry: owner } = await open();
+  const tom = await join(token, "Tom");
+  const beat = () => discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 });
+  await discussions.leave(id, { ownerId }, { lease: owner.lease });
+  const left = clock.now;
+  for (const after of [50000, 100000, 150000, 200000, 250000, 299999]) {
+    clock.now = left + after;
+    await discussions.sweep();
+    assert.equal((await beat()).endsAt, left + 300000);
+  }
+  clock.now = left + 300000;
+  await discussions.sweep();
+  const ownerLeft = failure(410, "ended", { reason: "owner_left" });
+  await assert.rejects(beat(), ownerLeft);
+  await assert.rejects(discussions.enter(ownerId, id), ownerLeft);
+  await assert.rejects(join(token, "Ann"), ownerLeft);
+  assert.equal(held.has(id), false);
+  const [room] = (await store.snapshot()).discussions;
+  assert.deepEqual([room.endedAt, room.endReason, room.people, room.removed], [left + 300000, "owner_left", [], []]);
+});
+
+test("a room whose owner never entered ends with owner_left 300 seconds after it was made", async (t) => {
+  const { store, discussions, clock, join } = await setup(t);
+  const { id, link } = await discussions.create(ownerId, { projectId: "p1" });
+  const made = clock.now;
+  assert.equal((await join(linkToken(link), "Tom")).entry.endsAt, made + 300000);
+  clock.now = made + 299999;
+  await discussions.sweep();
+  assert.equal((await store.snapshot()).discussions[0].endedAt, null);
+  clock.now = made + 300000;
+  await discussions.sweep();
+  await assert.rejects(discussions.enter(ownerId, id), failure(410, "ended", { reason: "owner_left" }));
+});
+
+test("an ended room is kept 48 hours with nothing about its people, then purged", async (t) => {
+  const { store, discussions, clock, open, join } = await setup(t);
+  const { id, token } = await open();
+  const tom = await join(token, "Tom"), ann = await join(token, "Ann");
+  const { link } = await discussions.takeOut(ownerId, id, ann.entry.me.uid);
+  clock.now += 30000;
+  await discussions.end(ownerId, id);
+  const endedAt = clock.now;
+  const [room] = (await store.snapshot()).discussions;
+  assert.deepEqual([room.people, room.removed], [[], []]);
+  for (const name of ["Lee", "Tom", "Ann"]) assert.equal(JSON.stringify(room).includes(name), false, name);
+  clock.now = endedAt + 172800000 - 1;
+  await discussions.sweep();
+  await assert.rejects(join(linkToken(link), "Bo"), byOwner);
+  clock.now = endedAt + 172800000;
+  await discussions.sweep();
+  assert.deepEqual((await store.snapshot()).discussions, []);
+  await assert.rejects(join(linkToken(link), "Bo"), failure(403, "link_off"));
+  await assert.rejects(discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 }), byOwner);
+});
+
+test("the sweep writes only when a room is due, and drops the certificates of rooms gone or ended", async (t) => {
+  const { store, discussions, held, open, endRoom } = await setup(t);
+  const mine = await open(), other = await open(otherId);
+  const seen = watch(store);
+  await discussions.sweep();
+  assert.equal(seen.writes, 0);
+  assert.deepEqual([held.has(mine.id), held.has(other.id)], [true, true]);
+  // Rooms that went or ended without the service.
+  await store.transaction((state) => { removeParticipants(state, new Set([ownerId])); });
+  await endRoom(other.id, "ended_by_owner");
+  const writes = seen.writes;
+  await discussions.sweep();
+  assert.equal(seen.writes, writes);
+  assert.equal(held.size, 0);
+});
+
+test("after a restart the next beat fetches the certificate once and signs with it", async (t) => {
+  const { discussions: before, connections, open, join, restart } = await setup(t);
+  const { id, token, entry: owner } = await open();
+  const tom = await join(token, "Tom"), ann = await join(token, "Ann");
+  await before.takeOut(ownerId, id, ann.entry.me.uid);
+  const { discussions, held } = restart();
+  const calls = connections.calls;
+  const moved = await discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 });
+  assert.equal(connections.calls, calls + 1);
+  assert.equal(moved.channel, channelFor(secret, id, 1));
+  assert.equal(verifyTokenSignature(moved.me.token, certificate), true);
+  assert.ok((await discussions.beat(id, { ownerId }, { lease: owner.lease, epoch: 0 })).me.token);
+  assert.equal(connections.calls, calls + 1);
+  assert.equal(held.has(id), true);
+});
+
+test("after a restart, a connection, project or certificate that is gone ends the room with project", async (t) => {
+  const gone = {
+    "no project": new AppError(404, "This Agora project was not found in your account."),
+    "no connection": new AppError(403, "Connect your Agora account to access its projects."),
+    "a connection to make again": new AppError(401, "Reconnect Agora Console to renew its access.", { reconnect: true }),
+    "no certificate": null,
+  };
+  const project = failure(410, "ended", { reason: "project" });
+  for (const [what, error] of Object.entries(gone)) {
+    const { store, connections, open, join, restart } = await setup(t);
+    const { id, token, entry: owner } = await open();
+    const tom = await join(token, "Tom");
+    const { discussions, held } = restart();
+    if (error) connections.error = error;
+    else connections.answer = { ...connections.answer, certificate: null };
+    await assert.rejects(discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 }), project, what);
+    const [room] = (await store.snapshot()).discussions;
+    assert.deepEqual([room.endReason, room.people, room.removed], ["project", [], []], what);
+    assert.equal(held.size, 0, what);
+    const calls = connections.calls;
+    await assert.rejects(discussions.beat(id, { ownerId }, { lease: owner.lease, epoch: 0 }), project, what);
+    await assert.rejects(discussions.enter(ownerId, id), project, what);
+    await assert.rejects(join(token, "Ann"), project, what);
+    assert.equal(connections.calls, calls, what);
+  }
+  // The same for an owner entering first after the restart.
+  const { connections, open, restart } = await setup(t);
+  const { id } = await open();
+  connections.error = gone["no project"];
+  await assert.rejects(restart().discussions.enter(ownerId, id), project);
+});
+
+test("removing the owner's account removes their room, and a guest's beat answers ended", async (t) => {
+  const removals = {
+    "removeParticipants": (state) => { removeParticipants(state, new Set([ownerId])); },
+    // An account ID from before auth.agora.build's ab… IDs goes when a version 2 state moves to version 3.
+    "removeForeignAccounts": (state) => {
+      const foreign = "acct_01J00000000000000000000000";
+      state.accounts.find((account) => account.id === ownerId).id = foreign;
+      state.discussions.find((room) => room.ownerId === ownerId).ownerId = foreign;
+      state.version = 2;
+      migrateState(state);
+    },
+  };
+  for (const [what, remove] of Object.entries(removals)) {
+    const { store, discussions, open, join } = await setup(t);
+    const { id, token } = await open();
+    const kept = await open(otherId);
+    const tom = await join(token, "Tom");
+    await store.transaction(remove);
+    assert.deepEqual((await store.snapshot()).discussions.map((room) => room.id), [kept.id], what);
+    await assert.rejects(discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 }), byOwner, what);
+  }
 });

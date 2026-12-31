@@ -44,8 +44,9 @@ function fields(input) {
 }
 
 // Removes profiles or accounts (by ID) from everything that names them: the directory, rooms they own and their
-// rosters, activity, the radar, spaces they own (with those spaces' leases), and other spaces' members, blocked
-// lists, invitations, hosts and leases. Shared by profile removal, an unadopted guest profile, and the migration.
+// rosters, activity, the radar, spaces they own (with those spaces' leases), other spaces' members, blocked lists,
+// invitations, hosts and leases, and the discussion rooms they own. Shared by profile removal, an unadopted guest
+// profile, and the migration.
 export function removeParticipants(state, ids) {
   const gone = (id) => typeof id === "string" && ids.has(id);
   if (state.people) state.people = state.people.filter((person) => !gone(person.id));
@@ -65,12 +66,15 @@ export function removeParticipants(state, ids) {
     if (gone(space.hostId)) space.hostId = null;
   }
   if (state.spaceLeases) state.spaceLeases = state.spaceLeases.filter((lease) => !dropped.has(lease.spaceId) && !gone(lease.actorId) && !(lease.ids || []).some(gone));
+  // A room no longer kept counts as ended by its owner; the discussion service drops its certificate at the next sweep.
+  if (state.discussions) state.discussions = state.discussions.filter((room) => !gone(room.ownerId));
   return { spaces: dropped.size };
 }
 
 const plural = (count, word) => count + " " + word + (count === 1 ? "" : "s");
 // Removes every account whose ID is not an auth.agora.build ID (ab followed by 26 Crockford base32 characters), with
-// its public profile and every space, order, ledger and billing row of those accounts. Shared by the migration steps.
+// its public profile and every space, discussion room, order, ledger and billing row of those accounts. Shared by the
+// migration steps.
 function removeForeignAccounts(state) {
   const removed = new Set((state.accounts || []).filter((account) => !ACCOUNT_ID.test(account?.id || "")).map((account) => account?.id));
   const isRemoved = (id) => typeof id === "string" && removed.has(id);
