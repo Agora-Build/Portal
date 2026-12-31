@@ -843,7 +843,8 @@ A session is a discussion room (§3.17). Two kinds have the same services, voice
   - **Channel:** `ab-c-` + the first 24 hex characters of HMAC-SHA256(`SPACES_SIGNALING_SECRET`,
     `"canvas:" + id + ":" + epoch`).
   - **Key:** HMAC-SHA256(`SPACES_SIGNALING_SECRET`, `"canvas-key:" + id + ":" + epoch`), an AES-256-GCM key in
-    base64url. Messages are sealed as on the Stoa's channels (§3.9).
+    standard base64, as the Stoa's space keys are. Messages are sealed as on the Stoa's channels (§3.9,
+    `world/crypto.js`).
   - While the canvas is on, a lease holder's entry has `"canvas": true` and `"live": { channel, key, token,
     expiresAt, keeper }`. `token` is a Signaling login for `String(uid)`, renewed as the RTC token is. `keeper` is the
     uid of the owner's device that came in first and is still in. The Portal sets it, so a second device coming in
