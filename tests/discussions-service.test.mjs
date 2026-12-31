@@ -677,3 +677,66 @@ test("removing the owner's account removes their room, and a guest's beat answer
     await assert.rejects(discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 }), byOwner, what);
   }
 });
+
+const ownerLeft = failure(410, "ended", { reason: "owner_left" });
+
+test("a room past endsAt has ended with owner_left at every request, before the sweep comes", async (t) => {
+  const requests = {
+    "the owner's enter": ({ discussions, id }) => discussions.enter(ownerId, id),
+    "a join": ({ join, token }) => join(token, "Ann"),
+    "a guest's beat": ({ discussions, id, tom }) => discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 }),
+    "a guest's leave": ({ discussions, id, tom }) => discussions.leave(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease }),
+    "voices": ({ discussions, id, owner }) => discussions.voices(ownerId, id, { people: [owner.me.uid] }),
+    "setLink": ({ discussions, id }) => discussions.setLink(ownerId, id, { on: true }),
+    "takeOut": ({ discussions, id, tom }) => discussions.takeOut(ownerId, id, tom.entry.me.uid),
+    "end": ({ discussions, id }) => discussions.end(ownerId, id),
+  };
+  for (const [what, ask] of Object.entries(requests)) {
+    const { store, discussions, held, clock, open, join } = await setup(t);
+    const { id, token, entry: owner } = await open();
+    const tom = await join(token, "Tom");
+    await discussions.leave(id, { ownerId }, { lease: owner.lease });
+    clock.now += 300000;
+    await assert.rejects(ask({ discussions, join, id, token, owner, tom }), ownerLeft, what);
+    const [room] = (await store.snapshot()).discussions;
+    assert.deepEqual([room.endedAt, room.endReason, room.people, room.removed], [clock.now, "owner_left", [], []], what);
+    assert.equal(held.has(id), false, what);
+    await assert.rejects(discussions.enter(ownerId, id), ownerLeft, what);
+    await assert.rejects(discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 }), ownerLeft, what);
+  }
+});
+
+test("a moment before endsAt the owner can still come back", async (t) => {
+  const { discussions, clock, open, join } = await setup(t);
+  const { id, token, entry: owner } = await open();
+  await discussions.leave(id, { ownerId }, { lease: owner.lease });
+  const left = clock.now;
+  clock.now = left + 299999;
+  const back = await discussions.enter(ownerId, id);
+  assert.equal(back.endsAt, null);
+  clock.now = left + 300000;
+  await discussions.sweep();
+  assert.equal((await discussions.beat(id, { ownerId }, { lease: back.lease, epoch: 0 })).endsAt, null);
+  assert.equal((await join(token, "Tom")).entry.endsAt, null);
+});
+
+test("an owner who came back in the moment a request looked keeps the room", async (t) => {
+  const { store, discussions, clock, open, join } = await setup(t);
+  const { id, token, entry: owner } = await open();
+  await discussions.leave(id, { ownerId }, { lease: owner.lease });
+  const left = clock.now;
+  clock.now = left + 299999;
+  // The join reads the room without the owner; the owner enters; the join goes on only once endsAt has passed.
+  const seen = watch(store);
+  const looked = Promise.withResolvers();
+  seen.hold = looked.promise;
+  const reads = seen.reads;
+  const joining = join(token, "Tom");
+  await until(() => seen.reads > reads);
+  seen.hold = null;
+  await discussions.enter(ownerId, id);
+  clock.now = left + 300000;
+  looked.resolve();
+  assert.equal((await joining).entry.endsAt, null);
+  assert.equal((await store.snapshot()).discussions[0].endedAt, null);
+});

@@ -19,6 +19,9 @@ const linkOff = () => new AppError(403, "This link doesn't open a discussion.", 
 const takenOut = () => new AppError(410, "You were taken out of this discussion.", { code: "taken_out" });
 // What makes a room made earlier unusable after a restart: no Console connection, no such project, or no certificate.
 const PROJECT_GONE = new Set(["connect_agora", "no_project", "no_certificate"]);
+// Thrown inside the service for a live room past its endsAt. The store drops a transaction that throws, so the request
+// then ends the room in a transaction of its own and answers owner_left.
+class Overdue extends Error { constructor(id) { super("This discussion room is past its end."); this.id = id; } }
 
 // Console's refusals as the codes the apps read. Its own sentences stay out: the apps say what to do.
 function consoleError(error) {
@@ -33,16 +36,17 @@ function consoleError(error) {
 }
 
 // The room while it lives. Every request about an ended room answers its reason; a room no longer kept was ended by
-// its owner.
-function liveRoom(state, id) {
+// its owner; a room past its endsAt has ended even before the sweep comes.
+function liveRoom(state, id, at) {
   const room = state.discussions.find((entry) => entry.id === id);
   if (!room) throw ended("ended_by_owner");
   if (room.endedAt !== null) throw ended(room.endReason);
+  if (due(room, at)) throw new Overdue(room.id);
   return room;
 }
 
-function ownedRoom(state, ownerId, id) {
-  const room = liveRoom(state, id);
+function ownedRoom(state, ownerId, id, at) {
+  const room = liveRoom(state, id, at);
   if (room.ownerId !== ownerId) throw notFound();
   return room;
 }
@@ -50,7 +54,7 @@ function ownedRoom(state, ownerId, id) {
 // The caller's own row, found by its lease, while the lease lives: for an owner among the owner rows of their own
 // room, for a guest the row of their guest token. A guest taken out hears so, whatever their lease.
 function attending(state, id, who, lease, at) {
-  const room = liveRoom(state, id);
+  const room = liveRoom(state, id, at);
   const guestHash = !who?.ownerId && typeof who?.guestToken === "string" ? hashToken(who.guestToken) : null;
   if (guestHash !== null && room.removed.includes(guestHash)) throw takenOut();
   const mine = (row) => who?.ownerId ? row.role === "owner" && room.ownerId === who.ownerId : guestHash !== null && row.guestHash === guestHash;
@@ -107,18 +111,33 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
     try { ({ certificate } = await fetchCertificate(room.ownerId, room.projectId)); }
     catch (error) { if (!PROJECT_GONE.has(error.details?.code)) throw error; }
     if (!certificate) throw ended(await finish(room.id, "project"));
-    liveRoom(await store.snapshot(), room.id);
+    liveRoom(await store.snapshot(), room.id, now());
     return certificate;
   }
-  // Ends the room if it still lives, and answers the reason it ended with.
-  function finish(id, reason) {
-    return store.transaction((state) => {
-      const room = state.discussions.find((entry) => entry.id === id);
+  // Ends the room if it still lives, drops its certificate, and answers the reason it ended with. For owner_left only
+  // while it is still past its endsAt: null when an owner came back meanwhile.
+  async function finish(id, reason) {
+    const why = await store.transaction((state) => {
+      const at = now(), room = state.discussions.find((entry) => entry.id === id);
       if (!room) return "ended_by_owner";
-      if (room.endedAt === null) close(room, reason, now());
+      if (room.endedAt === null && reason === "owner_left" && !due(room, at)) return null;
+      if (room.endedAt === null) close(room, reason, at);
       return room.endReason;
     });
+    if (why) certificates.delete(id);
+    return why;
   }
+  // Every request about a room. One that finds the room past its endsAt ends it with owner_left and answers so; if an
+  // owner came back in the moment it looked, it is made again.
+  const request = (work) => async (...input) => {
+    for (;;) {
+      try { return await work(...input); } catch (error) {
+        if (!(error instanceof Overdue)) throw error;
+        const reason = await finish(error.id, "owner_left");
+        if (reason) throw ended(reason);
+      }
+    }
+  };
 
   // One open room per owner, and at most roomsPerDay made in one UTC day, ended or not.
   function mayCreate(state, ownerId) {
@@ -178,42 +197,41 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
       return { id, link: linkFor(link), linkOn: true };
     },
     // Each of the owner's devices that enters is its own owner row, with the owner's name, taking no guest's seat.
-    async enter(ownerId, id) {
-      const certificate = await certificateFor(ownedRoom(await store.snapshot(), ownerId, id));
+    enter: request(async (ownerId, id) => {
+      const certificate = await certificateFor(ownedRoom(await store.snapshot(), ownerId, id, now()));
       return store.transaction((state) => {
-        const at = now(), room = ownedRoom(state, ownerId, id);
+        const at = now(), room = ownedRoom(state, ownerId, id, at);
         const { person, lease, signed } = seat(room, { name: ownerName(state, ownerId), role: "owner" }, certificate, at);
         return entryFor(state, room, person, lease, signed, at);
       });
-    },
+    }),
     // Seats and names count only live rows; the name is made unique inside the transaction, so two at once differ.
-    async join(input) {
+    join: request(async (input) => {
       const token = input?.token;
       const linkHash = typeof token === "string" ? hashToken(token) : null;
-      const linked = (state) => {
+      const linked = (state, at) => {
         const room = linkHash && state.discussions.find((entry) => entry.linkHash === linkHash);
         if (!room) throw linkOff();
-        if (room.endedAt !== null) throw ended(room.endReason);
-        return room;
+        return liveRoom(state, room.id, at);
       };
-      const room = linked(await store.snapshot());
+      const room = linked(await store.snapshot(), now());
       const name = cleanName(input?.name);
       if (!name) throw new AppError(422, "Type a name of up to 40 characters.", { code: "name" });
       const certificate = await certificateFor(room);
       return store.transaction((state) => {
-        const at = now(), room = linked(state), present = live(room, at);
+        const at = now(), room = linked(state, at), present = live(room, at);
         if (present.filter((row) => row.role === "guest").length >= LIMITS.guests) throw new AppError(409, "This discussion is full.", { code: "full" });
         const guestToken = newSecret(32);
         const { person, lease, signed } = seat(room, { name: uniqueName(name, present.map((row) => row.name)), role: "guest", guestHash: hashToken(guestToken) }, certificate, at);
         return { entry: entryFor(state, room, person, lease, signed, at), guestToken };
       });
-    },
+    }),
     // A new lease, and a new token only when fewer than renewBelowS seconds are left on it, or when the room's epoch
     // is past the row's last token or isn't the caller's (the answer that carried the new token may have been lost).
-    async beat(id, who, input) {
+    beat: request(async (id, who, input) => {
       const { lease, epoch } = input || {};
       const state = await store.snapshot();
-      liveRoom(state, id);
+      liveRoom(state, id, now());
       if (!Number.isInteger(epoch) || epoch < 0) throw new AppError(422, "Send the epoch of your last entry.", { code: "bad_request" });
       const certificate = await certificateFor(attending(state, id, who, lease, now()).room);
       return store.transaction((state) => {
@@ -222,39 +240,39 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
         const renew = person.tokenExpiresAt - at < LIMITS.renewBelowS * 1000 || person.epochSeen < room.epoch || epoch !== room.epoch;
         return entryFor(state, room, person, lease, renew ? issue(room, person, certificate, at) : null, at);
       });
-    },
-    async leave(id, who, input) {
+    }),
+    leave: request(async (id, who, input) => {
       await store.transaction((state) => {
         const at = now();
         attending(state, id, who, input?.lease, at).person.leaseExpiresAt = at;
       });
-    },
+    }),
     // A token for the voice uid of each named person whose lease runs, for the voice AI that hears them. Others named
     // are left out. Nothing is written, so the room is looked at again in a snapshot once the certificate is there.
-    async voices(ownerId, id, input) {
-      const people = input?.people, looked = ownedRoom(await store.snapshot(), ownerId, id);
+    voices: request(async (ownerId, id, input) => {
+      const people = input?.people, looked = ownedRoom(await store.snapshot(), ownerId, id, now());
       if (!Array.isArray(people) || people.length > PEOPLE_MAX || !people.every(Number.isInteger)) throw badRequest("Name up to " + PEOPLE_MAX + " people by their uid.");
       const certificate = await certificateFor(looked);
-      const at = now(), room = ownedRoom(await store.snapshot(), ownerId, id), channel = channelFor(secret, room.id, room.epoch);
+      const state = await store.snapshot(), at = now(), room = ownedRoom(state, ownerId, id, at), channel = channelFor(secret, room.id, room.epoch);
       const named = new Set(people);
       const voices = live(room, at).filter((row) => named.has(row.uid)).map((row) => ({ uid: row.voice, hears: row.uid, name: row.name, ...signFor("voice", { appId: room.appId, certificate, channel, uid: row.voice, now: at }) }));
       return { epoch: room.epoch, appId: room.appId, channel, voices };
-    },
+    }),
     // Turning the link on always makes a new one, and the one before stops.
-    async setLink(ownerId, id, input) {
+    setLink: request(async (ownerId, id, input) => {
       return store.transaction((state) => {
-        const room = ownedRoom(state, ownerId, id);
+        const room = ownedRoom(state, ownerId, id, now());
         if (typeof input?.on !== "boolean") throw badRequest("Say whether the link is on.");
         const link = input.on ? newSecret(24) : null;
         room.linkHash = link && hashToken(link);
         return { link: link && linkFor(link), linkOn: link !== null };
       });
-    },
+    }),
     // The guest's row goes and their guest token is refused from now on. Everybody else moves to a new channel, and a
     // link that was on is replaced, so the guest can't come back with it.
-    async takeOut(ownerId, id, uid) {
+    takeOut: request(async (ownerId, id, uid) => {
       return store.transaction((state) => {
-        const room = ownedRoom(state, ownerId, id);
+        const room = ownedRoom(state, ownerId, id, now());
         const person = room.people.find((row) => row.uid === uid);
         if (!person) throw new AppError(404, "This person is not in the discussion.", { code: "not_found" });
         if (person.role === "owner") throw new AppError(403, "The owner's own devices can't be taken out.", { code: "owner" });
@@ -265,12 +283,15 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
         if (link) room.linkHash = hashToken(link);
         return { epoch: room.epoch, link: link && linkFor(link) };
       });
-    },
-    async end(ownerId, id) {
-      await store.transaction((state) => { close(ownedRoom(state, ownerId, id), "ended_by_owner", now()); });
+    }),
+    end: request(async (ownerId, id) => {
+      await store.transaction((state) => {
+        const at = now();
+        close(ownedRoom(state, ownerId, id, at), "ended_by_owner", at);
+      });
       certificates.delete(id);
       return { ended: true };
-    },
+    }),
     // Every 15 seconds: drops the certificates of rooms gone or ended, ends rooms whose owners have been gone too long,
     // and purges rooms ended 48 hours ago. It writes only when a room is due.
     async sweep() {
