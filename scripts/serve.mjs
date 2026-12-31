@@ -20,6 +20,8 @@ import { effectivePlan } from "./plans.mjs";
 import { createSignaling, signalingConfig } from "./spaces/signaling.mjs";
 import { createSpaces, loadWorlds } from "./spaces/service.mjs";
 import { handleSpaces } from "./spaces/routes.mjs";
+import { createDiscussions } from "./discussions/service.mjs";
+import { discussionPath, discussionsPerDay, guestCookieName, handleDiscussions } from "./discussions/routes.mjs";
 import { CHANGES_NUDGE_PATH, handleIntegrations, integrationPath, integrationsFromEnv, NUDGES_PER_MINUTE, readyIntegrations } from "./integrations/routes.mjs";
 import { adminApiPath, adminClientIdFrom, adminTokenOnly, handleAdmin, isAdminToken } from "./admin-api.mjs";
 import { loadThemes } from "./spaces/themes.mjs";
@@ -27,7 +29,7 @@ import { loadThemes } from "./spaces/themes.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 // Vendored browser SDKs are served from node_modules in development and from dist/assets after a build.
 const vendor = { "assets/agora-rtc.js": createRequire(import.meta.url).resolve("agora-rtc-sdk-ng"), "assets/agora-rtm.js": createRequire(import.meta.url).resolve("agora-rtm-sdk") };
-const publicFiles = new Set(["index.html", "explore.html", "marketplaces.html", "radar.html", "account.html", "account.js", "integrations.js", "stoa.html", "stoa.js", "world/map.js", "world/kinds.js", "world/themes.js", "world/camera.js", "world/motion.js", "world/renderer-canvas.js", "world/engine.js", "world/sdk.js", "world/rtc-client.js", "stoa/panel.js", "stoa/stage.js", "stoa/call.js", "stoa/decor.js", "stoa/place.js", "stoa/lease.js", "stoa/spaces.js", "world/protocol.js", "world/crypto.js", "world/signaling.js", "world/presence.js", "styles.css", "script.js", "people.js", "activity.js", "explore.js", "marketplaces.js", "radar.js", "assets/agora-rtc.js", "assets/agora-rtm.js", "assets/favicon.svg", "assets/guohai.jpg"]);
+const publicFiles = new Set(["index.html", "explore.html", "marketplaces.html", "radar.html", "account.html", "account.js", "integrations.js", "stoa.html", "stoa.js", "stoa-join.html", "stoa-join.js", "world/map.js", "world/kinds.js", "world/themes.js", "world/camera.js", "world/motion.js", "world/renderer-canvas.js", "world/engine.js", "world/sdk.js", "world/rtc-client.js", "stoa/panel.js", "stoa/stage.js", "stoa/call.js", "stoa/decor.js", "stoa/place.js", "stoa/lease.js", "stoa/spaces.js", "world/protocol.js", "world/crypto.js", "world/signaling.js", "world/presence.js", "styles.css", "script.js", "people.js", "activity.js", "explore.js", "marketplaces.js", "radar.js", "assets/agora-rtc.js", "assets/agora-rtm.js", "assets/favicon.svg", "assets/guohai.jpg"]);
 const types = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".jpg": "image/jpeg" };
 
 function json(response, status, body, headers = {}) {
@@ -70,9 +72,14 @@ const publicRoutes = new Set(["GET /api/people", "GET /api/activity", "GET /api/
 // becomes /api/v2/. The browser calls the same handlers at /api/..., which carry no version and accept no tokens here.
 export const API_V1 = "/api/v1/";
 const bearerRoutes = new Set(["GET /api/me", "GET /api/credits/balance", "GET /api/credits/statement", "POST /api/marketplaces/chat", "POST /api/marketplaces/tts", "GET /api/connections", "GET /api/connections/agora/projects", "POST /api/connections/agora/certificate", "POST /api/connections/agora/token", "DELETE /api/connections/agora", "POST /api/platform/credits/reserve", "POST /api/platform/credits/settle", "GET /api/integrations", "POST /api/stations/reports", "GET /api/stations/changes"]);
-// The token routes with a pattern: an app's approval, and delegated host work's (D29) native revoke and Station directory
-// (the browser's revoke and GET /api/stations are the same paths without a token).
-const bearerPatterns = [/^POST \/api\/integrations\/[A-Za-z0-9_-]{1,64}\/approval$/, /^POST \/api\/integrations\/[A-Za-z0-9_-]{1,64}\/revoke$/, /^GET \/api\/stations$/];
+// The token routes with a pattern: an app's approval, delegated host work's (D29) native revoke and Station directory
+// (the browser's revoke and GET /api/stations are the same paths without a token), and discussion rooms (§3.17): the
+// owner's routes, and the guests' join, beat and leave, which apps call under /api/v1 with X-Stoa-Guest instead.
+const bearerPatterns = [
+  /^POST \/api\/integrations\/[A-Za-z0-9_-]{1,64}\/approval$/, /^POST \/api\/integrations\/[A-Za-z0-9_-]{1,64}\/revoke$/, /^GET \/api\/stations$/,
+  /^POST \/api\/stoa\/discussions$/, /^POST \/api\/stoa\/discussions\/join$/, /^POST \/api\/stoa\/discussions\/[0-9a-f-]{36}\/(enter|voices|end|beat|leave)$/,
+  /^PUT \/api\/stoa\/discussions\/[0-9a-f-]{36}\/link$/, /^DELETE \/api\/stoa\/discussions\/[0-9a-f-]{36}\/people\/[0-9]{1,10}$/
+];
 const isBearerRoute = (route) => bearerRoutes.has(route) || bearerPatterns.some((pattern) => pattern.test(route));
 // A Station's own report token (sub = its s- report client; a built-in Station has no owner) is not an account: it
 // reaches these two routes only, and no Portal account is made for it.
@@ -138,7 +145,10 @@ export function createAppServer(directory = root, options = {}) {
   const themes = options.themes || loadThemes(directory);
   const signaling = options.signaling || createSignaling(signalingConfig());
   const admins = platformAdmins(process.env.PLATFORM_ADMINS, log);
-  const spaces = options.spaces || createSpaces({ store, worlds, signaling, calls, secret: options.channelSecret ?? signalingConfig().secret, admins, plazaCapacity: options.plazaCapacity });
+  const channelSecret = options.channelSecret ?? signalingConfig().secret;
+  const spaces = options.spaces || createSpaces({ store, worlds, signaling, calls, secret: channelSecret, admins, plazaCapacity: options.plazaCapacity });
+  // Discussion rooms (§3.17): the owner's Agora project, through their Console connection; links are on SITE_URL.
+  const discussions = options.discussions || createDiscussions({ store, connections, secret: channelSecret, siteUrl: siteUrl.replace(/\/+$/, ""), now: clock, roomsPerDay: discussionsPerDay(process.env.DISCUSSIONS_PER_DAY, log) });
   // Stations and integrations: a ready service (tests, with integrationNudge standing in for Auth's nudge), a whole
   // stack (integrationStack, tests), null (off), or built from DATABASE_URL; without it every integration route answers
   // 503. integrationOptions ({ stationFetch, pushFetch, authChanges }) are for the end-to-end tests.
@@ -481,6 +491,14 @@ export function createAppServer(directory = root, options = {}) {
           const handled = await handleIntegrations({ path, method: request.method, url: requestUrl, read: () => body(request), service: integrations && await integrations.ready(), caller, scoped, invalidToken, portalUser, idToken: () => store.sessionIdToken(token), limit, planOf });
           if (!handled) throw new AppError(404, "This page or service was not found.");
           json(response, handled.status, handled.body);
+        } else if (discussionPath(path)) {
+          const handled = await handleDiscussions({
+            path, method: request.method, versioned, read: () => body(request), caller, scoped, guestHeader: request.headers["x-stoa-guest"],
+            guestCookie: cookieValue(request, guestCookieName(secure)), secure, discussions, limit, ip: clientAddress(request)
+          });
+          if (!handled) throw new AppError(404, "This page or service was not found.");
+          if (handled.status === 204) response.writeHead(204).end();
+          else json(response, handled.status, handled.body, handled.headers);
         } else {
           const handled = await handleSpaces({ path, method: request.method, url: requestUrl, token, read: () => body(request), spaces, worlds, themes, limit, ip: clientAddress(request) });
           if (!handled) throw new AppError(404, "This page or service was not found.");
@@ -496,13 +514,16 @@ export function createAppServer(directory = root, options = {}) {
       const clean = cleanPagePath(path);
       if (clean) { response.writeHead(308, { Location: clean + requestUrl.search }).end(); return; }
       const page = /^\/([a-z]+)\/$/.exec(path);
+      // A discussion room's link (§3.17): the guests' page. The link's token is in the path, so no page sends it on as
+      // a referrer; any other /stoa/j/… is not found below.
+      const joinPage = /^\/stoa\/j\/[A-Za-z0-9_-]{32}$/.test(path);
       const stoa = /^\/stoa(?:\/|\/room\/([a-z0-9-]{2,40})|\/s\/([a-f0-9-]{36}))$/.exec(path);
       if (stoa && ((stoa[1] && !worlds.plaza.map.lots.some((lot) => lot.slug === stoa[1])) || (stoa[2] && !(await spaces.visible(browserToken, stoa[2], requestUrl.searchParams.get("invite")))))) { response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" }).end("This space was not found."); return; }
-      const filename = stoa ? "stoa.html" : path === "/" ? "index.html" : page && pages.includes(page[1]) ? page[1] + ".html" : path.endsWith(".html") ? "" : path.slice(1);
+      const filename = joinPage ? "stoa-join.html" : stoa ? "stoa.html" : path === "/" ? "index.html" : page && pages.includes(page[1]) ? page[1] + ".html" : path.endsWith(".html") ? "" : path.slice(1);
       if (!publicFiles.has(filename)) { response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" }).end("Not found"); return; }
       const file = resolve(directory, filename);
       const content = await readFile(Object.hasOwn(vendor, filename) && !existsSync(file) ? vendor[filename] : file);
-      response.writeHead(200, { "Content-Type": types[extname(filename)], "X-Content-Type-Options": "nosniff" });
+      response.writeHead(200, { "Content-Type": types[extname(filename)], "X-Content-Type-Options": "nosniff", ...(joinPage ? { "Referrer-Policy": "no-referrer" } : {}) });
       response.end(request.method === "HEAD" ? undefined : content);
     } catch (error) {
       if (response.headersSent) { response.end(); return; }
@@ -534,7 +555,10 @@ export function createAppServer(directory = root, options = {}) {
   server.on("close", () => { clearInterval(expiry); persistence?.close().catch(() => {}); });
   const spaceSweep = setInterval(() => { spaces.sweep().catch(() => {}); }, 15000);
   spaceSweep.unref();
-  server.on("close", () => clearInterval(spaceSweep));
+  // Ends discussion rooms whose owner has been gone 5 minutes and purges ended ones (§3.17).
+  const discussionSweep = setInterval(() => { discussions.sweep().catch(() => {}); }, 15000);
+  discussionSweep.unref();
+  server.on("close", () => { clearInterval(spaceSweep); clearInterval(discussionSweep); });
   // The integration stack starts when the server starts listening, in the background, so the reader of Auth's change
   // feed and the built-in Station sync do not wait for a Station's first request. A failed start is logged (a fixed
   // message, the error's code when it has a plain one, and the delay) and tried again after 5 s, 10 s, 20 s … up to a
