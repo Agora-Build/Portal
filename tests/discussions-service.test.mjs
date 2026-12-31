@@ -740,3 +740,59 @@ test("an owner who came back in the moment a request looked keeps the room", asy
   assert.equal((await joining).entry.endsAt, null);
   assert.equal((await store.snapshot()).discussions[0].endedAt, null);
 });
+
+test("making a room while the open one is past its endsAt ends that one with owner_left first", async (t) => {
+  const { store, discussions, held, clock, open, join } = await setup(t);
+  const { id, token, entry: owner } = await open();
+  const tom = await join(token, "Tom");
+  await discussions.leave(id, { ownerId }, { lease: owner.lease });
+  const left = clock.now;
+  clock.now = left + 299999;
+  await assert.rejects(discussions.create(ownerId, { projectId: "p1" }), failure(409, "room_open", { id }));
+  clock.now = left + 300000;
+  const made = await discussions.create(ownerId, { projectId: "p1" });
+  assert.notEqual(made.id, id);
+  const rooms = (await store.snapshot()).discussions;
+  const old = rooms.find((room) => room.id === id);
+  assert.deepEqual([old.endedAt, old.endReason, old.people, old.removed], [clock.now, "owner_left", [], []]);
+  assert.deepEqual(rooms.filter((room) => room.endedAt === null).map((room) => room.id), [made.id]);
+  assert.deepEqual([held.has(id), held.has(made.id)], [false, true]);
+  await assert.rejects(discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 }), failure(410, "ended", { reason: "owner_left" }));
+});
+
+test("an owner who came back while a new room was being made keeps the open one", async (t) => {
+  const { store, discussions, clock, open } = await setup(t);
+  const { id, entry: owner } = await open();
+  await discussions.leave(id, { ownerId }, { lease: owner.lease });
+  const left = clock.now;
+  clock.now = left + 299999;
+  // The make reads the room past its endsAt; the owner enters before the make writes.
+  const seen = watch(store);
+  const looked = Promise.withResolvers();
+  seen.hold = looked.promise;
+  const reads = seen.reads;
+  clock.now = left + 300000;
+  const making = discussions.create(ownerId, { projectId: "p1" });
+  await until(() => seen.reads > reads);
+  seen.hold = null;
+  clock.now = left + 299999;
+  await discussions.enter(ownerId, id);
+  clock.now = left + 300000;
+  looked.resolve();
+  await assert.rejects(making, failure(409, "room_open", { id }));
+  assert.deepEqual((await store.snapshot()).discussions.map((room) => [room.id, room.endedAt]), [[id, null]]);
+});
+
+test("the owner can take out a guest whose lease has run out", async (t) => {
+  const { discussions, clock, open, join } = await setup(t);
+  const { id, token, entry: owner } = await open();
+  const tom = await join(token, "Tom");
+  clock.now += 50000;
+  await discussions.beat(id, { ownerId }, { lease: owner.lease, epoch: 0 });
+  clock.now += 20000;
+  await assert.rejects(discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 }), failure(410, "lost"));
+  const out = await discussions.takeOut(ownerId, id, tom.entry.me.uid);
+  assert.equal(out.epoch, 1);
+  await assert.rejects(discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 }), failure(410, "taken_out"));
+  await assert.rejects(join(token, "Tom"), failure(403, "link_off"));
+});

@@ -139,12 +139,13 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
     }
   };
 
-  // One open room per owner, and at most roomsPerDay made in one UTC day, ended or not.
-  function mayCreate(state, ownerId) {
+  // One open room per owner, and at most roomsPerDay made in one UTC day, ended or not. A room past its endsAt has
+  // ended, so it doesn't count as open.
+  function mayCreate(state, ownerId, at) {
     const own = state.discussions.filter((room) => room.ownerId === ownerId);
-    const open = own.find((room) => room.endedAt === null);
+    const open = own.find((room) => room.endedAt === null && !due(room, at));
     if (open) throw new AppError(409, "You already have an open discussion room.", { code: "room_open", id: open.id });
-    const today = utcDay(now());
+    const today = utcDay(at);
     if (own.filter((room) => utcDay(room.createdAt) === today).length >= roomsPerDay) throw new AppError(429, "You have made as many discussion rooms today as one day allows.", { code: "daily_limit" });
   }
 
@@ -180,19 +181,24 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
   }
 
   return {
-    // The limits are checked before Console is asked, and again when the room is written.
+    // The limits are checked before Console is asked, and again when the room is written. The owner's open room that
+    // is past its endsAt is ended with owner_left in the same write, before the new one is made.
     async create(ownerId, input) {
       const projectId = input?.projectId;
       if (typeof projectId !== "string" || !projectId || projectId.length > PROJECT_ID_MAX) throw badProject();
-      mayCreate(await store.snapshot(), ownerId);
+      mayCreate(await store.snapshot(), ownerId, now());
       const { appId, certificate } = await fetchCertificate(ownerId, projectId);
       const link = newSecret(24);
-      const id = await store.transaction((state) => {
-        mayCreate(state, ownerId);
-        const room = { id: randomUUID(), ownerId, projectId, appId, epoch: 0, linkHash: hashToken(link), createdAt: now(), endedAt: null, endReason: null, removed: [], people: [] };
+      const { id, overdue } = await store.transaction((state) => {
+        const at = now();
+        const overdue = state.discussions.filter((room) => room.ownerId === ownerId && room.endedAt === null && due(room, at));
+        for (const room of overdue) close(room, "owner_left", at);
+        mayCreate(state, ownerId, at);
+        const room = { id: randomUUID(), ownerId, projectId, appId, epoch: 0, linkHash: hashToken(link), createdAt: at, endedAt: null, endReason: null, removed: [], people: [] };
         state.discussions.push(room);
-        return room.id;
+        return { id: room.id, overdue: overdue.map((room) => room.id) };
       });
+      for (const ended of overdue) certificates.delete(ended);
       certificates.set(id, Promise.resolve(certificate));
       return { id, link: linkFor(link), linkOn: true };
     },
