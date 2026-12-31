@@ -24,6 +24,17 @@ test("names keep the joiners and emoji tags that emoji and scripts need", () => 
   const flag = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
   assert.equal(cleanName(flag), flag);
 });
+test("names lose every other format character and lone surrogates", () => {
+  for (const mark of ["\u00AD", "\u180E", "\u2061", "\u2064", "\uFFF9", "\uFFFB", "\u{E0001}", "\uD800", "\uDFFF"]) assert.equal(cleanName("a" + mark + "b"), "ab", "U+" + mark.codePointAt(0).toString(16));
+});
+test("names are NFC-normalized again once characters are taken out", () => {
+  assert.equal(cleanName("e\u200B\u0301"), "\u00E9");
+});
+test("a name of only joiners, emoji tags and spaces is null", () => {
+  assert.equal(cleanName("\u200D"), null);
+  assert.equal(cleanName("\u200C \u200D"), null);
+  assert.equal(cleanName("\u{E0067}\u{E0062}\u{E007F}"), null);
+});
 test("a name has 1 to 40 code points, else it is null", () => {
   assert.equal(cleanName("x".repeat(40)), "x".repeat(40));
   assert.equal(cleanName("\u{1F600}".repeat(40)), "\u{1F600}".repeat(40));
