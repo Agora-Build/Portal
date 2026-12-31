@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { cleanName, uniqueName } from "../scripts/discussions/names.mjs";
+import { cleanName, fitName, uniqueName } from "../scripts/discussions/names.mjs";
 import { LIMITS, channelFor, hashToken, newSecret, newUid, utcDay } from "../scripts/discussions/model.mjs";
 
 const length = (value) => [...value].length;
@@ -85,6 +85,16 @@ test("a name that is one long cluster gives way to the number alone", () => {
   assert.equal(length(taken[0]), 39);
   assert.equal(uniqueName(taken[0], taken), "2");
   assert.equal(uniqueName(taken[0], [...taken, "2"]), "3");
+});
+test("an account's name is cleaned, and shortened by whole grapheme clusters instead of refused", () => {
+  assert.equal(fitName("  Lee\u200B "), "Lee");
+  assert.equal(fitName("x".repeat(40)), "x".repeat(40));
+  assert.equal(fitName("x".repeat(45)), "x".repeat(40));
+  assert.equal(fitName("x".repeat(39) + " yz"), "x".repeat(39));
+  const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}";
+  assert.equal(fitName(family.repeat(9)), family.repeat(8));
+  assert.equal(fitName("abc" + family.repeat(8)), "abc" + family.repeat(7));
+  for (const nothing of ["", "  ", "\u200B\u202E", "\u200D".repeat(50), null, undefined, 42]) assert.equal(fitName(nothing), null, String(nothing));
 });
 
 test("the limits are the agreed ones and can't be changed", () => {

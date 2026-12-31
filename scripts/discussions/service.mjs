@@ -3,7 +3,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { AppError } from "../store.mjs";
 import { LIMITS, channelFor, hashToken, newSecret, newUid, utcDay } from "./model.mjs";
-import { cleanName, uniqueName } from "./names.mjs";
+import { cleanName, fitName, uniqueName } from "./names.mjs";
 import { signFor } from "./tokens.mjs";
 
 const PROJECT_ID_MAX = 128;
@@ -17,7 +17,8 @@ const linkOff = () => new AppError(403, "This link doesn't open a discussion.", 
 function consoleError(error) {
   switch (error?.status) {
     case 401: return new AppError(409, "Connect Agora Console again.", { code: "connect_agora" });
-    case 403: case 404: return new AppError(404, "This Agora project was not found in your account.", { code: "no_project" });
+    case 403: return new AppError(409, "Connect Agora Console first.", { code: "connect_agora" });
+    case 404: return new AppError(404, "This Agora project was not found in your account.", { code: "no_project" });
     case 422: return badProject();
     case 503: return new AppError(503, "Agora Console can't be reached right now.", { code: "agora_unavailable" });
     default: return error;
@@ -53,19 +54,24 @@ function attending(state, id, who, lease, at) {
 
 const live = (room, at) => room.people.filter((row) => row.leaseExpiresAt > at);
 
-export function createDiscussions({ store, connections, secret, siteUrl, now = Date.now, random = randomInt, roomsPerDay = LIMITS.roomsPerDay }) {
-  const certificates = new Map();
-
+// `certificates` holds, by room id, the promise of each room's certificate; a test may pass its own Map to see it.
+export function createDiscussions({ store, connections, secret, siteUrl, now = Date.now, random = randomInt, roomsPerDay = LIMITS.roomsPerDay, certificates = new Map() }) {
   async function fetchCertificate(ownerId, projectId) {
     let project;
     try { project = await connections.certificate(ownerId, projectId); } catch (error) { throw consoleError(error); }
     if (!project.certificate) throw new AppError(409, "This Agora project has no App Certificate.", { code: "no_certificate" });
     return project;
   }
-  // Fetched once per room in this process: when the room is made, or at its first request after a restart.
-  async function certificateFor(room) {
-    if (!certificates.has(room.id)) certificates.set(room.id, (await fetchCertificate(room.ownerId, room.projectId)).certificate);
-    return certificates.get(room.id);
+  // Fetched once per room in this process: when the room is made, or at its first request after a restart. Requests at
+  // the same moment share one fetch; a failed one is forgotten, so the next request tries again.
+  function certificateFor(room) {
+    if (certificates.has(room.id)) return certificates.get(room.id);
+    const fetching = fetchCertificate(room.ownerId, room.projectId).then(({ certificate }) => certificate).catch((error) => {
+      if (certificates.get(room.id) === fetching) certificates.delete(room.id);
+      throw error;
+    });
+    certificates.set(room.id, fetching);
+    return fetching;
   }
 
   // One open room per owner, and at most roomsPerDay made in one UTC day, ended or not.
@@ -77,7 +83,7 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
     if (own.filter((room) => utcDay(room.createdAt) === today).length >= roomsPerDay) throw new AppError(429, "You have made as many discussion rooms today as one day allows.", { code: "daily_limit" });
   }
 
-  const ownerName = (state, ownerId) => cleanName(state.accounts.find((account) => account.id === ownerId)?.name) || "the owner";
+  const ownerName = (state, ownerId) => fitName(state.accounts.find((account) => account.id === ownerId)?.name) || "the owner";
 
   // A token for the person's own uid on the room's channel now; the row keeps when it ends and its epoch.
   function issue(room, person, certificate, at) {
@@ -121,7 +127,7 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
         state.discussions.push(room);
         return room.id;
       });
-      certificates.set(id, certificate);
+      certificates.set(id, Promise.resolve(certificate));
       return { id, link: siteUrl + "/stoa/j/" + link, linkOn: true };
     },
     // Each of the owner's devices that enters is its own owner row, with the owner's name, taking no guest's seat.
@@ -159,8 +165,10 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
     // is past the row's last token or isn't the caller's (the answer that carried the new token may have been lost).
     async beat(id, who, input) {
       const { lease, epoch } = input || {};
+      const state = await store.snapshot();
+      liveRoom(state, id);
       if (!Number.isInteger(epoch) || epoch < 0) throw new AppError(422, "Send the epoch of your last entry.", { code: "bad_request" });
-      const certificate = await certificateFor(attending(await store.snapshot(), id, who, lease, now()).room);
+      const certificate = await certificateFor(attending(state, id, who, lease, now()).room);
       return store.transaction((state) => {
         const at = now(), { room, person } = attending(state, id, who, lease, at);
         person.leaseExpiresAt = at + LIMITS.leaseMs;

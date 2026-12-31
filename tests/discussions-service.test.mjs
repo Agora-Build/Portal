@@ -23,12 +23,18 @@ async function setup(t, { name = "Lee", random, roomsPerDay } = {}) {
   const store = createStore(resolve(root, "data/people.json"), resolve(directory, "state.json"), { now });
   await store.signIn({ sub: ownerId, sid: "sid-1", name, idToken: "id-token" });
   await store.signIn({ sub: otherId, sid: "sid-2", name: "Kim", idToken: "id-token" });
-  // A Console connection that answers with a certificate, or throws `error`, and counts its calls.
+  // A Console connection that answers with a certificate, or throws `error`, and counts its calls. It answers only once
+  // `gate` (a promise, when set) settles.
   const connections = {
-    calls: 0, error: null, answer: { projectId: "p1", appId, certificate },
-    async certificate(userId, projectId) { this.calls++; if (this.error) throw this.error; return { ...this.answer, projectId }; },
+    calls: 0, error: null, gate: null, answer: { projectId: "p1", appId, certificate },
+    async certificate(userId, projectId) { this.calls++; await this.gate; if (this.error) throw this.error; return { ...this.answer, projectId }; },
   };
-  const discussions = createDiscussions({ store, connections, secret, siteUrl: "https://agora.build", now, random, roomsPerDay });
+  // The certificates a service holds, by room id, so the tests see what is kept and what is dropped.
+  const service = (held) => createDiscussions({ store, connections, secret, siteUrl: "https://agora.build", now, random, roomsPerDay, certificates: held });
+  const held = new Map();
+  const discussions = service(held);
+  // The same store in a new process, holding nothing.
+  const restart = () => { const fresh = new Map(); return { discussions: service(fresh), held: fresh }; };
   // A room of the owner's with the owner in it.
   const open = async (owner = ownerId) => {
     const room = await discussions.create(owner, { projectId: "p1" });
@@ -36,7 +42,16 @@ async function setup(t, { name = "Lee", random, roomsPerDay } = {}) {
   };
   const join = (token, name) => discussions.join({ token, name });
   const endRoom = (id, reason) => store.transaction((state) => { Object.assign(state.discussions.find((room) => room.id === id), { endedAt: clock.now, endReason: reason }); });
-  return { store, connections, discussions, clock, open, join, endRoom };
+  return { store, connections, discussions, held, restart, clock, open, join, endRoom };
+}
+
+// Lets other work run until `ready()` holds.
+const until = async (ready) => { while (!ready()) await new Promise((resolve) => setImmediate(resolve)); };
+// Counts the store's snapshots that have been read, so a test knows when every request has got past its first one.
+function countReads(store) {
+  const read = store.snapshot, counter = { reads: 0 };
+  store.snapshot = async () => { const state = await read(); counter.reads++; return state; };
+  return counter;
 }
 
 test("making a room answers its link and keeps neither the certificate nor the link", async (t) => {
@@ -77,15 +92,22 @@ test("the day's limit can be set", async (t) => {
 
 test("Console answers become codes, and a failed make keeps nothing", async (t) => {
   const { store, discussions, connections } = await setup(t);
+  // Console's sentences, each marked so that the test sees whether it reaches the answer.
   const cases = [
-    [new AppError(404, "This Agora project was not found in your account."), failure(404, "no_project")],
-    [new AppError(403, "Connect your Agora account to access its projects."), failure(404, "no_project")],
-    [new AppError(401, "Reconnect Agora Console to renew its access.", { reconnect: true }), failure(409, "connect_agora")],
-    [new AppError(503, "Agora could not be reached."), failure(503, "agora_unavailable")],
+    [new AppError(404, "This Agora project was not found in your account. (Console 404)"), failure(404, "no_project")],
+    [new AppError(403, "Connect your Agora account to access its projects. (Console 403)"), failure(409, "connect_agora")],
+    [new AppError(401, "Reconnect Agora Console to renew its access. (Console 401)", { reconnect: true }), failure(409, "connect_agora")],
+    [new AppError(422, "Choose a project. (Console 422)"), failure(422, "bad_request")],
+    [new AppError(503, "Agora could not be reached. (Console 503)"), failure(503, "agora_unavailable")],
   ];
   for (const [error, expected] of cases) {
     connections.error = error;
-    await assert.rejects(discussions.create(ownerId, { projectId: "p1" }), expected, error.message);
+    await assert.rejects(discussions.create(ownerId, { projectId: "p1" }), (thrown) => {
+      assert.deepEqual({ status: thrown.status, details: thrown.details }, expected);
+      // Console's own sentence stays out: the apps say what to do.
+      assert.equal(JSON.stringify([thrown.message, thrown.details]).includes("(Console"), false);
+      return true;
+    }, error.message);
   }
   connections.error = null;
   connections.answer = { projectId: "p1", appId, certificate: null };
@@ -124,6 +146,22 @@ test("an owner without an account name is \"the owner\"", async (t) => {
   const { entry } = await open();
   assert.equal(entry.owner, "the owner");
   assert.equal(entry.people[0].name, "the owner");
+});
+
+test("the owner's account name is cleaned, and a long one shortened by whole grapheme clusters", async (t) => {
+  const { store, discussions, open } = await setup(t);
+  const { id } = await open();
+  const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}";
+  const named = async (name) => {
+    await store.transaction((state) => { state.accounts.find((account) => account.id === ownerId).name = name; });
+    const entry = await discussions.enter(ownerId, id);
+    assert.equal(entry.people.at(-1).name, entry.owner);
+    return entry.owner;
+  };
+  assert.equal(await named("Lee\u200B\u202E"), "Lee");
+  assert.equal(await named("x".repeat(45)), "x".repeat(40));
+  assert.equal(await named("Lee " + family.repeat(8)), "Lee " + family.repeat(7));
+  assert.equal(await named("\u200B\u2066"), "the owner");
 });
 
 test("a guest joins through the link with a guest token for their own uid", async (t) => {
@@ -197,6 +235,42 @@ test("every request about an ended room answers 410 ended with its reason", asyn
   await assert.rejects(discussions.enter(ownerId, gone), byOwner);
   await assert.rejects(discussions.beat(gone, { ownerId }, { lease: entry.lease, epoch: 0 }), byOwner);
   await assert.rejects(discussions.leave(gone, { guestToken: guest.guestToken }, { lease: guest.entry.lease }), byOwner);
+  // The room is looked at before the beat's epoch.
+  await assert.rejects(discussions.beat(id, { ownerId }, { lease: entry.lease }), ended);
+  await assert.rejects(discussions.beat(gone, { ownerId }), byOwner);
+});
+
+test("after a restart, beats at the same moment fetch the certificate once, and a failed fetch is tried again", async (t) => {
+  const { store, connections, open, join, restart } = await setup(t);
+  const { id, token, entry } = await open();
+  const guest = await join(token, "Tom");
+  const beats = (discussions) => Promise.allSettled([
+    discussions.beat(id, { ownerId }, { lease: entry.lease, epoch: 0 }),
+    discussions.beat(id, { guestToken: guest.guestToken }, { lease: guest.entry.lease, epoch: 0 }),
+  ]);
+  const counter = countReads(store);
+  // Console answers only once both beats have read the room, so both are waiting for the certificate at once.
+  const atOnce = async (discussions) => {
+    let open;
+    connections.gate = new Promise((resolve) => { open = resolve; });
+    const calls = connections.calls, reads = counter.reads, both = beats(discussions);
+    await until(() => counter.reads >= reads + 2);
+    open();
+    const results = await both;
+    connections.gate = null;
+    return { calls: connections.calls - calls, results };
+  };
+  connections.error = new AppError(503, "Agora could not be reached.");
+  const { discussions } = restart();
+  const failed = await atOnce(discussions);
+  assert.equal(failed.calls, 1);
+  for (const { status, reason } of failed.results) assert.deepEqual([status, reason.status, reason.details], ["rejected", 503, { code: "agora_unavailable" }]);
+  connections.error = null;
+  const renewed = await atOnce(discussions);
+  assert.equal(renewed.calls, 1);
+  assert.deepEqual(renewed.results.map(({ status, value }) => [status, value.lease]), [["fulfilled", entry.lease], ["fulfilled", guest.entry.lease]]);
+  const later = await atOnce(discussions);
+  assert.equal(later.calls, 0);
 });
 
 test("a beat echoes the lease and keeps the token until fewer than 180 seconds are left", async (t) => {
