@@ -64,8 +64,10 @@ const VIEWPORTS = [
 // An Agora.Build admin's pause needs Auth's change feed and admin pause lock (Auth D26 Tasks 13 and 14).
 const adminPauseSkip = !authHasChangeFeed ? "the Auth checkout has no change feed (Auth D26 Task 13)" : !authHasAdminPauseLock ? "the Auth checkout has no admin pause lock (Auth D26 Task 14)" : null;
 const SCOPES = ["agent.view", "agent.prompt"];
-// What the browser form ticks: SCOPES plus the D28 scopes, which a real Auth must accept.
-const FORM_SCOPES = ["agent.view", "agent.prompt", "agent.launch", "agent.message", "agent.notify"];
+// What the browser form ticks, in the form's order: SCOPES, the four that also allow / commands (with agent.prompt), and
+// the D28 scopes, which a real Auth must accept.
+const FORM_SCOPES = ["agent.view", "agent.prompt", "agent.approve", "agent.interrupt", "agent.launch", "agent.message", "agent.notify"];
+const COMMANDS_NOTE = "Can also send / commands";
 
 const lib = await loadAuth();
 const stack = await startStack(lib, { integrations: true, builtIn: { admin: person(7999, "Ines") } });
@@ -293,8 +295,18 @@ async function flow(viewport, index) {
       check(!offered.some((label) => /built in/.test(label)), tag + "the Station selector leaves out the built-in Station while its integrations are off");
       await form.locator("[name=name]").fill("Smoke app");
       await form.locator("[name=stationId]").selectOption({ label: setup.station.origin });
+      const commands = form.locator("#scope-commands");
+      check(await commands.isHidden(), tag + "no / commands line before the scopes are ticked");
       await form.getByLabel("agent.prompt").check();
+      await form.getByLabel("agent.approve").check();
+      await form.getByLabel("agent.interrupt").check();
+      check(await commands.isHidden(), tag + "no / commands line without agent.launch");
       await form.getByLabel("agent.launch").check();
+      check(await commands.isVisible() && (await commands.textContent()) === COMMANDS_NOTE, tag + "\"" + COMMANDS_NOTE + "\" shows once prompt, approve, interrupt and launch are ticked");
+      await form.getByLabel("agent.interrupt").uncheck();
+      check(await commands.isHidden(), tag + "unticking agent.interrupt hides the / commands line");
+      await form.getByLabel("agent.interrupt").check();
+      check(await commands.isVisible(), tag + "ticking it again shows the line again");
       await form.getByLabel("agent.message").check();
       await form.getByLabel("agent.notify").check();
       await form.getByRole("button", { name: "Generate a key pair in this browser" }).click();
@@ -314,10 +326,15 @@ async function flow(viewport, index) {
       check(sentBodies.length === 1 && body.publicJwk && !("d" in body.publicJwk) && !JSON.stringify(body).includes(file.d) && !/"d"\s*:/.test(sentBodies[0]), tag + "the request to /api/integrations has no \"d\" member");
       check(JSON.stringify(body.scopes) === JSON.stringify(FORM_SCOPES), tag + "the request carries the chosen scopes");
       check((await badgeOf(page, "Smoke app")) === "Awaiting approval in Astation", tag + "the new integration awaits approval");
+      const scopesFact = integration(page, "Smoke app").locator(".integration-facts dd .fact-note");
+      check(await scopesFact.count() === 1 && (await scopesFact.textContent()) === COMMANDS_NOTE, tag + "its details say \"" + COMMANDS_NOTE + "\" under the scopes");
+      check(await integration(page, "Release bot").locator(".fact-note").count() === 0, tag + "an integration with agent.view and agent.prompt only has no / commands line");
+      await shot(integration(page, "Smoke app"), viewport.name + "-integration-commands");
       check(await form.isHidden() && await form.locator(".key-download a").count() === 0, tag + "the form closes and the key link is gone");
       check(await page.evaluate(() => document.activeElement?.id) === "integration-add", tag + "focus returns to Create integration after creating");
       await page.locator("#integration-add").press("Enter");
       await form.waitFor({ state: "visible" });
+      check(await commands.isHidden(), tag + "the reopened form starts without the / commands line");
       await form.getByRole("button", { name: "Cancel" }).focus();
       await page.keyboard.press("Enter");
       await form.waitFor({ state: "hidden" });
