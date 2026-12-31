@@ -197,8 +197,8 @@ Status: [Partly built] — `PLATFORM_ADMINS` still exists; moving it behind the 
 ## 3. Spaces and the Stoa
 
 Status: [Partly built] — the plaza, lot rooms, people's own spaces, live presence and messages, calls, hosting,
-decorating and themes are built; team messages and DMs over Agora Chat, most discovery hooks and the work for larger
-crowds are not.
+decorating and themes are built; team messages and DMs over Agora Chat, most discovery hooks, the work for larger
+crowds and discussion rooms (§3.17) are not.
 
 The Stoa is the first space type: a walkable plaza with first-come rooms, plus worlds that people create for
 themselves. How to configure and run it is in the README: [Stoa spaces](../README.md#stoa-spaces) and
@@ -629,6 +629,159 @@ channels, per-person rate limits and proximity audio are not built.
   streams to receive; the call view's matching of video tiles to avatars can drive it.
 - **Draw cost** [Not built]. Cyberpunk's neon glow draws many blurred shapes each frame; cache the static tile layer per
   theme, bounds and zoom before crowds arrive.
+
+### 3.17 Discussion rooms
+
+Status: [Not built] — agreed with Astation on 2026-12-31 (Astation's design pages `chat-ui-ai.html` sections 9, 10 and
+13, and `room-contract.html`); the owner said yes to building it on dev the same day. Production Auth needs its own yes.
+
+A discussion room lets other people join an owner's real-time voice discussion in Astation (the owner and Agora's voice
+AI) through a link. Guests type a name and join, with no account. They hear the owner, each other and the voice AI,
+read what is said, and see the owner's shared screen. Only the owner's own Astation sends anything to a coding agent.
+The Portal keeps the room: its owner, its link, who is in it, and their Agora tokens. The Station keeps only the voice
+AI. Chats, hosts, agents, files and keys never reach the Portal.
+
+**What the owner decided (2026-12-30 and 31):**
+- Rooms live in the Portal.
+- The owner's own Agora project pays: the one Astation chose, in the owner's Agora Console connection (§4).
+- The voice AI leaves after 30 minutes, and a button brings it back.
+- A room ends when the owner ends it, or 5 minutes after the owner's last device has left.
+- The permission `stoa:rooms` is in Astation's one sign-in.
+- Everybody talks to the voice AI at once. One Agora voice AI hears exactly one uid, so there is one voice AI per
+  person who talks.
+- Up to 8 people with the owner.
+- While others are in, only the owner's tap sends to the agent.
+- The project's certificate is held in server memory while a room lives, not fetched for each token.
+
+**A room.** A record in the state aggregate (`state.discussions`, §1.3), separate from spaces. It isn't one of a
+plan's spaces (§3.5), is never listed, and has no map. It holds:
+- `id` (a UUID) and `ownerId` (`ab…`);
+- `projectId` (never the certificate) and its `appId`;
+- `epoch`, starting at 0;
+- the link's SHA-256 hash and `linkOn`;
+- the people: each with a random numeric `uid`, `name`, `role` (`owner` or `guest`), the owner's `screen` uid, a
+  `voice` uid, a lease, a lease expiry, and for a guest the hash of their guest token;
+- `createdAt`, `endedAt` and `endReason`.
+
+Nothing anybody says is kept.
+
+**Uids.** Every uid is a whole number from 1 to 2^32 − 1, random, unique within the room, and new for each room. A
+token is always for one uid, never 0 ("any user"). A person has their own uid and a `voice` uid. The voice AI that
+listens to them joins with the voice uid. The owner's entries also have a `screen` uid. Numeric uids are needed
+because Agora can't mix string accounts and numeric uids in one channel, and Astation and the voice AI join with
+numbers.
+
+**Channel.** `ab-d-` + the first 24 hex characters of HMAC-SHA256(`SPACES_SIGNALING_SECRET`,
+`"discussion:" + id + ":" + epoch`). Taking somebody out raises the epoch, so everybody else and the voice AIs move to
+a new channel, and the old tokens are useless there.
+
+**Tokens** are AccessToken2, signed with atem-core (§4) with the room's project. Every RTC token uses explicit
+privileges:
+- The owner's uid: join, audio and video, 30 minutes.
+- The owner's screen uid: join and video, 30 minutes.
+- A guest's uid: join and audio, 10 minutes.
+- A voice uid: join, audio and data, 30 minutes, with a Signaling login for the same uid as a string ("1203") in the
+  same token.
+
+Agora enforces these privileges only with co-host authentication on, and the owner needn't switch that on. Each
+client reads only what the roster allows (below), so anything more that a guest publishes is neither seen nor read.
+
+**The certificate.** Making a room checks, through the owner's Console connection, that `projectId` is one of their
+projects and has an App Certificate. The Portal then keeps the certificate in this process's memory for the room's
+life. It is never written to the store, a log or an answer, and is dropped when the room ends. A process that doesn't
+hold it (after a restart) fetches it once, the same way. If the connection or the certificate is gone, the room ends
+with the reason `project`.
+
+**The link** is `https://agora.build/stoa/j/<token>`: 24 random bytes in base64url (32 characters), stored only as
+its SHA-256 hash, with no room ID in it. It is shown only in the answers that make one: making the room, turning the
+link on, and taking somebody out. Turning it on again makes a new one. Taking a guest out makes a new link too, so
+they can't come back with the old one, and the people inside notice nothing. Every link of a room stops when the room
+ends.
+
+**Names.** Trimmed and NFC-normalized, 1 to 40 characters. No Cc or Cf characters (this covers direction marks and
+zero-width signs) and no line or paragraph separators. A name already in the room gets " 2", " 3" and so on. The
+owner's name is their account's name, or "the owner" if it has none.
+
+**Limits:**
+- One open room per account at a time.
+- 10 rooms per account per UTC day.
+- 8 people with the owner counted once, so at most 7 guests. A second device of the owner takes no guest's seat.
+- Joining: 20 tries per client address and per link in 10 minutes.
+- The owner's other requests: 60 a minute.
+
+**Leases.** Entering or joining gives a 60-second lease. The page or app beats every 20 seconds. A beat answers with
+the entry again, with new tokens only when the epoch changed or the old ones end within 3 minutes. A sweep every 15
+seconds ends expired leases. It ends a room 5 minutes after its last owner lease has gone, and a room whose owner
+never entered 5 minutes after it was made.
+
+#### The routes
+
+Astation calls the owner's routes with the one sign-in's access token and `stoa:rooms`, under `/api/v1/` (§7.3). A
+guest calls the guest routes: the browser at `/api/stoa/discussions/…` with the room-only cookie, and Astation's app at
+`/api/v1/stoa/discussions/…` with the header `X-Stoa-Guest: <guestToken>`. That header is not Authorization: Bearer,
+which the Portal reads as an Auth access token.
+
+| Method and path | Who | Answer |
+| --- | --- | --- |
+| `POST /api/stoa/discussions` `{ projectId }` | Owner | 201 `{ id, link, linkOn: true }`. 409 `room_open` with `{ id }`; 429 `daily_limit`; 404 `no_project`; 409 `no_certificate` |
+| `POST /api/stoa/discussions/<id>/enter` | Owner | An entry (below); each of the owner's devices that enters is its own owner row |
+| `POST /api/stoa/discussions/<id>/voices` `{ people: [uid, …] }` | Owner | `{ epoch, appId, channel, voices: [{ uid, hears, name, token, expiresAt }] }`: for each named person now in the room, their voice uid's token |
+| `PUT /api/stoa/discussions/<id>/link` `{ on }` | Owner | `{ link, linkOn }`; `link` is null when off |
+| `DELETE /api/stoa/discussions/<id>/people/<uid>` | Owner | `{ epoch, link }`: the guest is out, a new epoch and a new link. Owner rows can't be taken out |
+| `POST /api/stoa/discussions/<id>/end` | Owner | `{ ended: true }` |
+| `POST /api/stoa/discussions/join` `{ token, name }` | Anyone with a link | 201: an entry, with `guestToken`; the browser also gets it as a cookie. 403 `link_off` (also an unknown or old link); 410 `ended`; 409 `full`; 422 `name`; 429 `too_many_tries` |
+| `POST /api/stoa/discussions/<id>/beat` `{ lease, epoch }` | Anyone in it | The entry. 410 with `{ reason }`: `ended`, `taken_out` or `lost` |
+| `POST /api/stoa/discussions/<id>/leave` `{ lease }` | Anyone in it | 204 |
+
+Every error has the Portal's `{ error }` sentence (§7.4) and a `code` with the values above.
+
+**An entry:**
+
+```
+{ "id": "…", "lease": "…", "epoch": 3, "appId": "…", "channel": "ab-d-…", "linkOn": true,
+  "owner": "Lee", "endsAt": null,
+  "me": { "uid": 1201, "token": "…", "expiresAt": 1798680000000,
+          "screen": { "uid": 1202, "token": "…", "expiresAt": 1798680000000 } },
+  "people": [ { "uid": 1201, "name": "Lee", "role": "owner", "screen": 1202, "voice": 1203 },
+              { "uid": 1301, "name": "Tom", "role": "guest", "voice": 1303 } ] }
+```
+
+- `me.screen` appears only in an owner's entry.
+- `linkOn` appears only in an owner's entry.
+- `endsAt` is set while the room is ending because no owner is in it.
+- `guestToken` appears only in a guest's join answer.
+
+**The guest cookie** is `__Host-stoa_guest` (`stoa_guest` over http): HttpOnly, Secure on https, `SameSite=Strict`,
+`Path=/`. It holds the guest token, and the guest token is good only for its own room's beat and leave while the room
+lives. Browser POSTs keep the Portal's cross-site check.
+
+#### The guests' page
+
+- `GET /stoa/j/<token>` serves the page with `Referrer-Policy: no-referrer` and the Portal's usual header and footer.
+  It is a page of its own: not the Stoa's canvas world.
+- It asks for a name, joins, and shows the people, who is talking, the written words and the owner's screen. A
+  microphone button starts muted. "Leave" leaves.
+- Before joining, the page offers "Open in Astation" (`astation://stoa/j/<token>`, built from its own path) and "Get
+  Astation".
+- It reuses `world/rtc-client.js` (devices, publishing, renewal) and the lease and heartbeat pattern of
+  `stoa/lease.js`. In a discussion room it finds screens from the roster, not from the `_screen` suffix.
+- **Subscribing:**
+  - audio only from the uids and voice uids in `people`;
+  - video only from an owner's `screen` uid;
+  - nothing else is subscribed to, so nothing else costs or shows.
+- **Written words** come only from the voice uids, over the channel's data stream as Agora's voice AI sends them. A
+  message comes in parts, `id|part|total|base64`; the parts together are Base64 of JSON:
+  - `user.transcription` is what the person behind that voice uid said; each one replaces the words of its turn. Words
+    that begin with `[` are not shown.
+  - `assistant.transcription` is what the voice AI says, shown as one "Voice AI".
+
+  All text is set as text, never as HTML.
+- Without a working Agora SDK or microphone the page still shows the people and the words.
+
+**Auth.** `stoa:rooms` is a Portal API scope (the Portal resource's `scopes` in the clients file). It is listed in
+the `astation`, `astation-ios` and `astation-android` clients' `scopes`, and their `confirmation` text for the Portal
+covers it ("… and open discussion rooms that people join with a link"). It is a configuration change only. It goes to
+dev first; production needs the owner's own yes.
 
 ## 4. Agora Console connection and Agora tokens
 
