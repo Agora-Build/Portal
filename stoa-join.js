@@ -3,7 +3,7 @@
 // the voice AI's written words, and has a microphone that starts off. All text is set as text, never as HTML.
 import { api, el } from "./script.js";
 import { createRtcClient } from "./world/rtc-client.js";
-import { loadAgora } from "./world/sdk.js";
+import { loadRtc } from "./world/sdk.js";
 import { createLease } from "./stoa/lease.js";
 import { createAssembler, createWords } from "./stoa/transcript.js";
 
@@ -104,11 +104,13 @@ async function move(visit) {
 // The call. Without the SDK or a microphone the page still shows the people and the words.
 async function connect(visit, audio) {
   if (!AgoraRTC) {
-    try { ({ AgoraRTC } = await loadAgora()); }
+    try { AgoraRTC = await loadRtc(); }
     catch { if (here === visit) { say(NO_CALL); refocus(leave); } return; }
   }
   if (here !== visit || visit.rtc) return;
   AgoraRTC.setLogLevel?.(3);
+  // The call is over for this page: leave the room and offer to join again.
+  const ended = (message) => { if (visit.rtc === call && out(visit)) { visit.lease.leave(); say(message); again.hidden = false; refocus(again); } };
   const call = createRtcClient({
     AgoraRTC,
     // A renewal beats at once, and a beat brings a new token when the old one ends within 3 minutes.
@@ -123,11 +125,12 @@ async function connect(visit, audio) {
     screenOf: (uid) => visit.entry.people.some((row) => row.uid === uid && row.role === "owner"),
     onChange: () => { if (visit.rtc === call) render(visit); },
     onError: (message) => { if (visit.rtc === call) say(message); },
-    onEnded: (message) => { if (visit.rtc === call && out(visit)) { visit.lease.leave(); say(message); again.hidden = false; refocus(again); } }
+    onEnded: ended
   });
   visit.rtc = call;
   render(visit);
-  if (await call.join({ audio }) && visit.rtc === call) refocus(mic);
+  if (!await call.join({ audio })) ended(STATUS.lost);
+  else if (visit.rtc === call) refocus(mic);
 }
 
 // Audio only from the people in the room and their voice AIs; video only from an owner, whose video is the shared

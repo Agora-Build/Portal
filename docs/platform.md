@@ -552,7 +552,7 @@ owner's beat and leave carry the access token. The table writes the browser's pa
 | `POST /api/stoa/discussions/<id>/enter` | Owner | An entry (design §3.17); each of the owner's devices that enters is its own owner row |
 | `POST /api/stoa/discussions/<id>/voices` `{ people: [uid, …] }` | Owner | `{ epoch, appId, channel, voices: [{ uid, hears, name, token, expiresAt }] }`: for each named person now in the room, their voice uid's token |
 | `PUT /api/stoa/discussions/<id>/link` `{ on }` | Owner | `{ link, linkOn }`; `link` is null when off |
-| `DELETE /api/stoa/discussions/<id>/people/<uid>` | Owner | `{ epoch, link }`: the guest is out, a new epoch and a new link. Owner rows can't be taken out |
+| `DELETE /api/stoa/discussions/<id>/people/<uid>` | Owner | `{ epoch, link }`: the guest is out, a new epoch and a new link (`link` is null while the link is off). Owner rows can't be taken out |
 | `POST /api/stoa/discussions/<id>/end` | Owner | `{ ended: true }` |
 | `POST /api/stoa/discussions/join` `{ token, name }` | Anyone with a link | 201: an entry, with `guestToken`; the browser also gets it as a cookie. 403 `link_off` (also an unknown or old link); 410 `ended`; 409 `full`; 422 `name`; 429 `too_many_tries` |
 | `POST /api/stoa/discussions/<id>/beat` `{ lease, epoch }` | Anyone in it | The entry. 410 with `code` `ended`, `taken_out` or `lost`; with `ended`, also `reason`: `ended_by_owner`, `owner_left` or `project` |

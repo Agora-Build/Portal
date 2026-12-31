@@ -9,9 +9,9 @@ import { cleanName, fitName, uniqueName } from "./names.mjs";
 import { signFor } from "./tokens.mjs";
 
 const PROJECT_ID_MAX = 128;
-const PEOPLE_MAX = LIMITS.guests + 1; // the owner counted once
 const badRequest = (sentence) => new AppError(422, sentence, { code: "bad_request" });
 const badProject = () => badRequest("Choose an Agora project.");
+const unreachable = () => new AppError(503, "Agora Console can't be reached right now.", { code: "agora_unavailable" });
 const notFound = () => new AppError(404, "This discussion room was not found.", { code: "not_found" });
 const ended = (reason) => new AppError(410, "This discussion has ended.", { code: "ended", reason });
 const lost = () => new AppError(410, "You are no longer in this discussion.", { code: "lost" });
@@ -30,7 +30,7 @@ function consoleError(error) {
     case 403: return new AppError(409, "Connect Agora Console first.", { code: "connect_agora" });
     case 404: return new AppError(404, "This Agora project was not found in your account.", { code: "no_project" });
     case 422: return badProject();
-    case 503: return new AppError(503, "Agora Console can't be reached right now.", { code: "agora_unavailable" });
+    case 503: return unreachable();
     default: return error;
   }
 }
@@ -234,16 +234,21 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
     }),
     // A new lease, and a new token only when fewer than renewBelowS seconds are left on it, or when the room's epoch
     // is past the row's last token or isn't the caller's (the answer that carried the new token may have been lost).
+    // Only a beat that renews needs the certificate, so the others go on while Console can't be reached.
     beat: request(async (id, who, input) => {
       const { lease, epoch } = input || {};
       const state = await store.snapshot();
       liveRoom(state, id, now());
       if (!Number.isInteger(epoch) || epoch < 0) throw new AppError(422, "Send the epoch of your last entry.", { code: "bad_request" });
-      const certificate = await certificateFor(attending(state, id, who, lease, now()).room);
+      const renews = ({ room, person }, at) => person.tokenExpiresAt - at < LIMITS.renewBelowS * 1000 || person.epochSeen < room.epoch || epoch !== room.epoch;
+      const looked = now(), seen = attending(state, id, who, lease, looked);
+      const certificate = renews(seen, looked) ? await certificateFor(seen.room) : null;
       return store.transaction((state) => {
         const at = now(), { room, person } = attending(state, id, who, lease, at);
         person.leaseExpiresAt = at + LIMITS.leaseMs;
-        const renew = person.tokenExpiresAt - at < LIMITS.renewBelowS * 1000 || person.epochSeen < room.epoch || epoch !== room.epoch;
+        const renew = renews({ room, person }, at);
+        // The room moved on since the look above: this beat fails whole, and the next one fetches.
+        if (renew && !certificate) throw unreachable();
         return entryFor(state, room, person, lease, renew ? issue(room, person, certificate, at) : null, at);
       });
     }),
@@ -257,7 +262,7 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
     // are left out. Nothing is written, so the room is looked at again in a snapshot once the certificate is there.
     voices: request(async (ownerId, id, input) => {
       const people = input?.people, looked = ownedRoom(await store.snapshot(), ownerId, id, now());
-      if (!Array.isArray(people) || people.length > PEOPLE_MAX || !people.every(Number.isInteger)) throw badRequest("Name up to " + PEOPLE_MAX + " people by their uid.");
+      if (!Array.isArray(people) || !people.every(Number.isInteger)) throw badRequest("Name the people by their uid.");
       const certificate = await certificateFor(looked);
       const state = await store.snapshot(), at = now(), room = ownedRoom(state, ownerId, id, at), channel = channelFor(secret, room.id, room.epoch);
       const named = new Set(people);

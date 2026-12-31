@@ -84,6 +84,22 @@ test("the subscribe filter takes audio from the people and their voice uids, and
   assert.match(body(await read("stoa-join.js"), "beat"), /if \(moved\) move\(visit\); else visit\.rtc\?\.recheck\(\);/);
 });
 
+test("the page loads only the RTC SDK: it never uses Signaling", async () => {
+  const script = await read("stoa-join.js");
+  assert.match(script, /import \{ loadRtc \} from "\.\/world\/sdk\.js";/);
+  assert.match(body(script, "connect"), /AgoraRTC = await loadRtc\(\);/);
+  assert.doesNotMatch(script, /loadAgora|AgoraRTM/);
+  const sdk = await read("world/sdk.js");
+  assert.doesNotMatch(sdk.match(/export async function loadRtc\(\) \{[\s\S]*?\n\}/)[0], /rtm/i);
+});
+
+test("a first join of the call that fails ends the visit as a call that ended does", async () => {
+  const connect = body(await read("stoa-join.js"), "connect");
+  assert.match(connect, /const ended = \(message\) => \{ if \(visit\.rtc === call && out\(visit\)\) \{ visit\.lease\.leave\(\); say\(message\); again\.hidden = false; refocus\(again\); \} \};/);
+  assert.match(connect, /onEnded: ended\n/);
+  assert.match(connect, /if \(!await call\.join\(\{ audio \}\)\) ended\(STATUS\.lost\);\n\s*else if \(visit\.rtc === call\) refocus\(mic\);/);
+});
+
 test("written words come only from the voice uids, through createWords", async () => {
   const script = await read("stoa-join.js");
   assert.match(script, /import \{ createAssembler, createWords \} from "\.\/stoa\/transcript\.js";/);

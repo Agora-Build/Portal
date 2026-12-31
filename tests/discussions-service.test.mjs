@@ -246,6 +246,8 @@ test("after a restart, beats at the same moment fetch the certificate once, and 
   const { store, connections, open, join, restart } = await setup(t);
   const { id, token, entry } = await open();
   const guest = await join(token, "Tom");
+  // Taking somebody out moves the room on, so the beats of the others renew, and need the certificate.
+  await restart().discussions.takeOut(ownerId, id, (await join(token, "Ann")).entry.me.uid);
   const beats = (discussions) => Promise.allSettled([
     discussions.beat(id, { ownerId }, { lease: entry.lease, epoch: 0 }),
     discussions.beat(id, { guestToken: guest.guestToken }, { lease: guest.entry.lease, epoch: 0 }),
@@ -273,6 +275,48 @@ test("after a restart, beats at the same moment fetch the certificate once, and 
   assert.deepEqual(renewed.results.map(({ status, value }) => [status, value.lease]), [["fulfilled", entry.lease], ["fulfilled", guest.entry.lease]]);
   const later = await atOnce(discussions);
   assert.equal(later.calls, 0);
+});
+
+test("after a restart with Console down, a beat that needs no renewal still extends the lease", async (t) => {
+  const { store, connections, clock, open, join, restart } = await setup(t);
+  const { id, token, entry: owner } = await open();
+  const tom = await join(token, "Tom");
+  connections.error = new AppError(503, "Agora could not be reached.");
+  const { discussions } = restart();
+  const calls = connections.calls;
+  clock.now += 50000;
+  const beaten = await discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 });
+  assert.deepEqual(beaten.me, { uid: tom.entry.me.uid });
+  assert.equal((await discussions.beat(id, { ownerId }, { lease: owner.lease, epoch: 0 })).lease, owner.lease);
+  assert.deepEqual((await store.snapshot()).discussions[0].people.map((row) => row.leaseExpiresAt), [clock.now + 60000, clock.now + 60000]);
+  assert.equal(connections.calls, calls);
+});
+
+test("a beat that must renew answers 503 without a certificate, and no new channel without a token", async (t) => {
+  const unreachable = failure(503, "agora_unavailable");
+  const { store, connections, clock, open, join, restart } = await setup(t);
+  const { id, token } = await open();
+  const tom = await join(token, "Tom"), ann = await join(token, "Ann");
+  const who = { guestToken: tom.guestToken }, lease = tom.entry.lease;
+  const row = async () => (await store.snapshot()).discussions[0].people.find((person) => person.uid === tom.entry.me.uid);
+  const before = await row();
+  connections.error = new AppError(503, "Agora could not be reached.");
+  const { discussions } = restart();
+  clock.now += 10000;
+  // The caller's epoch isn't the room's.
+  await assert.rejects(discussions.beat(id, who, { lease, epoch: 1 }), unreachable);
+  // The room moved on between the beat's look at it and its write.
+  const seen = watch(store);
+  const looked = Promise.withResolvers();
+  seen.hold = looked.promise;
+  const reads = seen.reads;
+  const beating = discussions.beat(id, who, { lease, epoch: 0 });
+  await until(() => seen.reads > reads);
+  seen.hold = null;
+  await discussions.takeOut(ownerId, id, ann.entry.me.uid);
+  looked.resolve();
+  await assert.rejects(beating, unreachable);
+  assert.deepEqual(await row(), before);
 });
 
 test("a beat echoes the lease and keeps the token until fewer than 180 seconds are left", async (t) => {
@@ -385,9 +429,19 @@ test("voices answer, for each named person now in the room, a token for their vo
   }
   assert.deepEqual(await discussions.voices(ownerId, id, { people: [] }), { epoch: 0, appId, channel: entry.channel, voices: [] });
   await assert.rejects(discussions.voices(otherId, id, { people: [lee.uid] }), failure(404, "not_found"));
-  for (const people of [undefined, null, lee.uid, String(lee.uid), [String(lee.uid)], [1.5], [Number.NaN], Array(9).fill(lee.uid), {}]) await assert.rejects(discussions.voices(ownerId, id, { people }), failure(422, "bad_request"), String(people));
+  for (const people of [undefined, null, lee.uid, String(lee.uid), [String(lee.uid)], [1.5], [Number.NaN], {}]) await assert.rejects(discussions.voices(ownerId, id, { people }), failure(422, "bad_request"), String(people));
   await assert.rejects(discussions.voices(ownerId, id), failure(422, "bad_request"));
-  assert.equal((await discussions.voices(ownerId, id, { people: Array(8).fill(lee.uid) })).voices.length, 1);
+  assert.equal((await discussions.voices(ownerId, id, { people: Array(100).fill(lee.uid) })).voices.length, 1);
+});
+
+test("voices answer everybody at once: seven guests and two of the owner's devices", async (t) => {
+  const { discussions, open, join } = await setup(t);
+  const { id, token } = await open();
+  await discussions.enter(ownerId, id);
+  for (let n = 1; n <= 7; n++) await join(token, "Guest " + n);
+  const people = (await discussions.enter(ownerId, id)).people.filter((row, index, all) => index < all.length - 1).map((row) => row.uid);
+  assert.equal(people.length, 9);
+  assert.deepEqual((await discussions.voices(ownerId, id, { people })).voices.map(({ hears }) => hears), people);
 });
 
 test("the link turns off, and turning it on makes a new one each time", async (t) => {
@@ -490,7 +544,7 @@ test("a certificate that arrives after its room ended is not kept", async (t) =>
   const answer = Promise.withResolvers();
   connections.gate = answer.promise;
   const calls = connections.calls;
-  const during = discussions.beat(first.id, { ownerId }, { lease: first.entry.lease, epoch: 0 });
+  const during = discussions.beat(first.id, { ownerId }, { lease: first.entry.lease, epoch: 1 });
   await until(() => connections.calls > calls);
   await discussions.end(ownerId, first.id);
   answer.resolve();
@@ -503,7 +557,7 @@ test("a certificate that arrives after its room ended is not kept", async (t) =>
   const looked = Promise.withResolvers();
   seen.hold = looked.promise;
   const reads = seen.reads;
-  const stale = discussions.beat(second.id, { ownerId }, { lease: second.entry.lease, epoch: 0 });
+  const stale = discussions.beat(second.id, { ownerId }, { lease: second.entry.lease, epoch: 1 });
   await until(() => seen.reads > reads);
   seen.hold = null;
   await discussions.end(ownerId, second.id);
@@ -638,7 +692,7 @@ test("after a restart, a connection, project or certificate that is gone ends th
     const { discussions, held } = restart();
     if (error) connections.error = error;
     else connections.answer = { ...connections.answer, certificate: null };
-    await assert.rejects(discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 }), project, what);
+    await assert.rejects(discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 1 }), project, what);
     const [room] = (await store.snapshot()).discussions;
     assert.deepEqual([room.endReason, room.people, room.removed], ["project", [], []], what);
     assert.equal(held.size, 0, what);

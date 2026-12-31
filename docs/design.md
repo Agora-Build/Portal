@@ -70,8 +70,8 @@ Status: [Built]
 - **The Portal never relays real-time traffic.** Agora Signaling carries movement, presence and live messages; Agora
   RTC carries calls. The Portal owns spaces, permissions, capacity, invitations and token issuing.
 - **The Portal never stores message content** of any kind. It has no endpoint or storage for it.
-- **One state aggregate.** Profiles, accounts, sessions, sign-in transactions, spaces, entry leases, credits and billing
-  live in one document: a locked JSONB row (`agora_build_state`) in PostgreSQL when `DATABASE_URL` is set, or
+- **One state aggregate.** Profiles, accounts, sessions, sign-in transactions, spaces, entry leases, discussion rooms, credits and
+  billing live in one document: a locked JSONB row (`agora_build_state`) in PostgreSQL when `DATABASE_URL` is set, or
   `.data/community.json` for one local process. Every change runs in one atomic transaction, which favours consistency
   over write throughput. Stations and integrations keep their own tables beside it (`migrations/`). See
   [Storage and deployment](platform.md#storage-and-deployment).
@@ -693,8 +693,8 @@ client reads only what the roster allows (below), so anything more that a guest 
 **The certificate.** Making a room checks, through the owner's Console connection, that `projectId` is one of their
 projects and has an App Certificate. The Portal then keeps the certificate in this process's memory for the room's
 life. It is never written to the store, a log or an answer, and is dropped when the room ends. A process that doesn't
-hold it (after a restart) fetches it once, the same way. If the connection or the certificate is gone, the room ends
-with the reason `project`.
+hold it (after a restart) fetches it once, the same way, when it first needs it: a beat needs it only to renew a
+token. If the connection or the certificate is gone, the room ends with the reason `project`.
 
 **The link** is `https://agora.build/stoa/j/<token>`: 24 random bytes in base64url (32 characters), stored only as
 its SHA-256 hash, with no room ID in it. It is shown only in the answers that make one: making the room, turning the
@@ -740,7 +740,7 @@ which the Portal reads as an Auth access token.
 | `POST /api/stoa/discussions/<id>/enter` | Owner | An entry (below); each of the owner's devices that enters is its own owner row |
 | `POST /api/stoa/discussions/<id>/voices` `{ people: [uid, …] }` | Owner | `{ epoch, appId, channel, voices: [{ uid, hears, name, token, expiresAt }] }`: for each named person now in the room, their voice uid's token |
 | `PUT /api/stoa/discussions/<id>/link` `{ on }` | Owner | `{ link, linkOn }`; `link` is null when off |
-| `DELETE /api/stoa/discussions/<id>/people/<uid>` | Owner | `{ epoch, link }`: the guest is out, a new epoch and a new link. Owner rows can't be taken out |
+| `DELETE /api/stoa/discussions/<id>/people/<uid>` | Owner | `{ epoch, link }`: the guest is out, a new epoch and a new link (`link` is null while the link is off). Owner rows can't be taken out |
 | `POST /api/stoa/discussions/<id>/end` | Owner | `{ ended: true }` |
 | `POST /api/stoa/discussions/join` `{ token, name }` | Anyone with a link | 201: an entry, with `guestToken`; the browser also gets it as a cookie. 403 `link_off` (also an unknown or old link); 410 `ended`; 409 `full`; 422 `name`; 429 `too_many_tries` |
 | `POST /api/stoa/discussions/<id>/beat` `{ lease, epoch }` | Anyone in it | The entry. 410 with `code` `ended`, `taken_out` or `lost`; with `ended`, also `reason`: `ended_by_owner`, `owner_left` or `project` |
@@ -771,8 +771,8 @@ or `{ "error": "This discussion has ended.", "code": "ended", "reason": "project
 - `guestToken` appears only in a guest's join answer.
 
 **The guest cookie** is `__Host-stoa_guest` (`stoa_guest` over http): HttpOnly, Secure on https, `SameSite=Strict`,
-`Path=/`. It holds the guest token, and the guest token is good only for its own room's beat and leave while the room
-lives. Browser POSTs keep the Portal's cross-site check.
+`Path=/`, and it lasts 12 hours (`Max-Age=43200`). It holds the guest token, and the guest token is good only for its
+own room's beat and leave while the room lives. Browser POSTs keep the Portal's cross-site check.
 
 #### The guests' page
 

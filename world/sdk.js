@@ -10,6 +10,12 @@ function script(src) {
   }));
   return loading.get(src);
 }
+// RTC alone, for a page that never uses Signaling.
+export async function loadRtc() {
+  if (!window.AgoraRTC) await script("/assets/agora-rtc.js");
+  if (!window.AgoraRTC) throw new Error("The Agora RTC SDK did not load.");
+  return window.AgoraRTC;
+}
 export async function loadAgora() {
   if (!window.AgoraRTC) await script("/assets/agora-rtc.js");
   if (!window.AgoraRTM) await script("/assets/agora-rtm.js");

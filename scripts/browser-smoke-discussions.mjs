@@ -8,15 +8,15 @@
 // The Portal runs in this process with its room service over a temporary store and a Console connection that always
 // has the certificate, and a stand-in auth.agora.build, so script.js's quiet sign-in check is set up as in production.
 // The owner and the other guests act through the service. The browser gets a stub AgoraRTC for /assets/agora-rtc.js
-// (and an empty /assets/agora-rtm.js) that records joins, subscriptions and publishing, and lets this script fire
-// user-published and stream-message. The page's clock is Playwright's, so a beat comes when this script moves it on.
+// that records joins, subscriptions and publishing, and lets this script fire user-published and stream-message, or
+// fail the next join. The page's clock is Playwright's, so a beat comes when this script moves it on.
 //
 // At each viewport it checks: Referrer-Policy and no quiet sign-in trip; the name form, Open in Astation, Get Astation
 // hidden; joining with the keyboard; the people (owner and guests); the microphone starting off, then on, and the
 // status with it; the owner's video subscribed and a guest's not, the owner's screen shown (and a note before); Play
 // call audio when autoplay is blocked; who is talking, from volume levels; written words with their speaker, and none
 // starting with "["; a late speaker heard after one beat at once; a second tab losing the first ("Join again");
-// somebody else taken out moving the call to the new channel; taken out; ended; without the SDK still the people and a
+// somebody else taken out moving the call to the new channel; a failed call join; taken out; ended; no Signaling SDK; without the SDK still the people and a
 // status; a full room; a link turned off; no horizontal overflow; no console errors; and the link's token in no other
 // address and no server log line. With SCREENSHOT_DIR set, it saves the joined page at each viewport there.
 import { createRequire } from "node:module";
@@ -89,7 +89,7 @@ const STUB_RTC = `(() => {
       const client = { remoteUsers: [], connectionState: "DISCONNECTED",
         on(type, listener) { listeners[type] = listener; }, removeAllListeners() { for (const key of Object.keys(listeners)) delete listeners[key]; },
         emit(type, ...args) { listeners[type]?.(...args); },
-        async join(appId, channel, token, uid) { record.joins.push({ appId, channel, uid }); client.connectionState = "CONNECTED"; current = client; },
+        async join(appId, channel, token, uid) { if (window.__rtc.failJoin) { window.__rtc.failJoin = false; throw new Error("join refused"); } record.joins.push({ appId, channel, uid }); client.connectionState = "CONNECTED"; current = client; },
         async leave() { client.connectionState = "DISCONNECTED"; if (current === client) current = null; },
         async publish(tracks) { for (const one of [].concat(tracks)) record.published.push(one.kind); },
         async subscribe(user, media) { record.subscribed.push([user.uid, media]); user[media + "Track"] = track(media, user.uid); },
@@ -137,7 +137,6 @@ async function newContext(browser, viewport, address, { sdk = true } = {}) {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
     if (url.pathname === "/assets/agora-rtc.js") return sdk ? route.fulfill({ contentType: "text/javascript", body: STUB_RTC }) : route.abort();
-    if (url.pathname === "/assets/agora-rtm.js") return route.fulfill({ contentType: "text/javascript", body: "window.AgoraRTM = {};" });
     return route.continue();
   });
   await context.clock.install();
@@ -315,6 +314,12 @@ async function flow(browser, viewport, index) {
       check(await page.getByRole("button", { name: "Join again" }).isVisible() && await page.locator("#discussion-room").isHidden(), tag + "the first tab's beat is lost: \"The connection was lost.\" with Join again");
       check(!other.errors.length, tag + "no console errors in the second tab" + (other.errors.length ? " (" + other.errors.join("; ") + ")" : ""));
       await second.close({ runBeforeUnload: true });
+      await page.evaluate(() => { window.__rtc.failJoin = true; });
+      const left = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/leave"), { timeout: 5000 });
+      await page.getByRole("button", { name: "Join again" }).click();
+      await until(async () => await page.evaluate(() => !window.__rtc.failJoin) && await statusOf(page) === "The connection was lost.", "the failed join's status");
+      check((await left).status() === 204, tag + "a call that can't be joined: the page leaves its lease");
+      check(await page.getByRole("button", { name: "Join again" }).isVisible() && await page.locator("#discussion-room").isHidden(), tag + "and shows \"The connection was lost.\" with Join again");
       await page.getByRole("button", { name: "Join again" }).click();
       await page.locator("#discussion-room").waitFor({ state: "visible", timeout: 5000 });
       await page.locator("#discussion-mic[aria-disabled=\"false\"]").waitFor({ timeout: 5000 });
@@ -378,6 +383,7 @@ async function flow(browser, viewport, index) {
       await discussions.end(ownerId, next.id);
     });
 
+    check(!seen.requests.some((request) => new URL(request.url).pathname === "/assets/agora-rtm.js"), tag + "the Signaling SDK is never asked for");
     check(!seen.errors.length, tag + "no console errors" + (seen.errors.length ? " (" + seen.errors.join("; ") + ")" : ""));
     const carried = seen.requests.filter((request) => [...tokens].some((token) => (!request.document && request.url.includes(token)) || request.referer.includes(token)));
     check(!carried.length, tag + "no other request carries a link's token, in its address or as a referrer" + (carried.length ? " (" + carried.map((request) => new URL(request.url).pathname).join(", ") + ")" : ""));
