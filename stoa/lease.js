@@ -1,7 +1,7 @@
 // Keeps an entry lease alive and reports when it ends. Leaving on page close uses a beacon so it still reaches the server.
-export function createLease({ api, spaceId, onAccess = () => {}, onLost = () => {}, every = 20000, repeat = (callback, delay) => setInterval(callback, delay), stopRepeat = (handle) => clearInterval(handle), base, body, beacon = (url, data) => navigator.sendBeacon?.(url, data), now = () => Date.now(), later = (callback, delay) => setTimeout(callback, delay), cancel = (handle) => clearTimeout(handle) }) {
-  // A space beats at /heartbeat; a caller with its own base (a discussion room) beats at /beat.
-  const root = base ?? "/api/spaces/" + spaceId, beatUrl = root + (base === undefined ? "/heartbeat" : "/beat"), leaveUrl = root + "/leave";
+export function createLease({ api, spaceId, onAccess = () => {}, onLost = () => {}, every = 20000, repeat = (callback, delay) => setInterval(callback, delay), stopRepeat = (handle) => clearInterval(handle), base, beatPath = "/heartbeat", body, beacon = (url, data) => navigator.sendBeacon?.(url, data), now = () => Date.now(), later = (callback, delay) => setTimeout(callback, delay), cancel = (handle) => clearTimeout(handle) }) {
+  // A space by default. A caller with other routes (a discussion room) gives its own base, beat path and JSON body.
+  const root = base ?? "/api/spaces/" + spaceId, beatUrl = root + beatPath, leaveUrl = root + "/leave";
   const post = () => (body ? { method: "POST", body: JSON.stringify(body()) } : { method: "POST" });
   let timer = null, stopped = false, quick = null, lastQuick = -Infinity, again = false, againForced = false, waiting = null;
   const stop = () => { stopped = true; if (timer !== null) { stopRepeat(timer); timer = null; } if (waiting !== null) { cancel(waiting); waiting = null; } };

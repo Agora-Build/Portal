@@ -1,5 +1,6 @@
 // The voice AI's written words, as Agora sends them over a call's data stream, and the lines a page shows for them. No DOM.
 const WHOLE = /^[0-9]+$/;
+const KINDS = new Map([["user.transcription", "u"], ["assistant.transcription", "a"]]);
 
 // Joins "id|part|total|base64" parts (parts count from 1) into the JSON they carry. Anything malformed is ignored.
 export function createAssembler() {
@@ -35,12 +36,12 @@ export function createWords({ nameOf }) {
   const lines = new Map();
   return {
     apply(voiceUid, message) {
-      const kind = { "user.transcription": "u", "assistant.transcription": "a" }[message?.object];
+      const kind = KINDS.get(message?.object), turn = message?.turn_id;
       const text = typeof message?.text === "string" ? message.text.trim() : "";
       const speaker = kind === "u" ? nameOf(voiceUid) : "Voice AI";
       // Words that begin with "[" are notes to the voice AI, not speech.
-      if (kind && message.turn_id != null && text && !text.startsWith("[") && speaker != null) {
-        const key = voiceUid + ":" + kind + ":" + message.turn_id;
+      if (kind && (typeof turn === "number" || typeof turn === "string") && text && !text.startsWith("[") && speaker != null) {
+        const key = voiceUid + ":" + kind + ":" + turn;
         lines.set(key, { key, speaker, text });
         if (lines.size > 200) lines.delete(lines.keys().next().value);
       }

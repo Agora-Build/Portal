@@ -256,7 +256,7 @@ test("a lease with a base and a body beats and leaves there with JSON, and its b
   const calls = [], beacons = [], accesses = [];
   let beat, epoch = 0;
   const api = async (path, options) => { calls.push([path, options]); return { epoch: 1 }; };
-  const lease = createLease({ api, base: "/api/stoa/discussions/x", body: () => ({ lease: "l", epoch }), onAccess: (access) => { accesses.push(access); epoch = access.epoch; }, repeat: (callback) => { beat = callback; return 1; }, stopRepeat() {}, beacon: (url, data) => beacons.push([url, data]) });
+  const lease = createLease({ api, base: "/api/stoa/discussions/x", beatPath: "/beat", body: () => ({ lease: "l", epoch }), onAccess: (access) => { accesses.push(access); epoch = access.epoch; }, repeat: (callback) => { beat = callback; return 1; }, stopRepeat() {}, beacon: (url, data) => beacons.push([url, data]) });
   await beat();
   await beat();
   assert.deepEqual(calls, [["/api/stoa/discussions/x/beat", { method: "POST", body: '{"lease":"l","epoch":0}' }], ["/api/stoa/discussions/x/beat", { method: "POST", body: '{"lease":"l","epoch":1}' }]]);
@@ -269,4 +269,11 @@ test("a lease with a base and a body beats and leaves there with JSON, and its b
   assert.ok(data instanceof Blob);
   assert.equal(data.type, "application/json");
   assert.deepEqual(JSON.parse(await data.text()), { lease: "l", epoch: 1 });
+});
+test("a lease given a base but no beat path beats at /heartbeat", async () => {
+  const calls = [];
+  let beat;
+  createLease({ api: async (path) => { calls.push(path); return {}; }, base: "/api/elsewhere/x", repeat: (callback) => { beat = callback; return 1; }, stopRepeat() {} });
+  await beat();
+  assert.deepEqual(calls, ["/api/elsewhere/x/heartbeat"]);
 });

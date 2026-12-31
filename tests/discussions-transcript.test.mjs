@@ -31,6 +31,12 @@ test("anything malformed is ignored", () => {
   for (const text of bad) assert.equal(assembler.push(1203, text), null, String(text));
   assert.deepEqual(assembler.push(1203, `m|1|1|${good}`), said(1, "x"));
 });
+test("a message of 64 parts is accepted", () => {
+  const assembler = createAssembler();
+  const parts = split("big", said(6, "long ".repeat(40)), 64);
+  for (const part of parts.slice(0, -1)) assert.equal(assembler.push(1203, part), null);
+  assert.deepEqual(assembler.push(1203, parts.at(-1)), said(6, "long ".repeat(40)));
+});
 test("at most 32 unfinished messages are kept for a sender, the oldest dropped first", () => {
   const assembler = createAssembler();
   const messages = Array.from({ length: 33 }, (_, index) => split("m" + index, said(index, "x"), 2));
@@ -47,9 +53,12 @@ test("a turn's new text replaces its line in place, and the voice AI is one spea
 test("bracketed words, unknown speakers and other objects add nothing and change nothing", () => {
   const lines = words();
   const kept = lines.apply(1203, said(1, "hi"));
-  for (const message of [said(1, "[Claude finished]"), said(2, "  [Claude finished]"), answered(2, "[note]"), { object: "message.state", turn_id: 1, text: "x" }, said(3, 7), said(undefined, "x"), null]) assert.deepEqual(lines.apply(1203, message), kept);
+  for (const message of [said(1, "[Claude finished]"), said(2, "  [Claude finished]"), answered(2, "[note]"), { object: "message.state", turn_id: 1, text: "x" }, said(3, 7), said(undefined, "x"), null,
+    ...["toString", "constructor", "__proto__", "hasOwnProperty"].map((object) => ({ object, turn_id: 1, text: "x" })),
+    ...[null, true, {}, [1], Object.create(null), () => 1].map((turn) => said(turn, "x"))]) assert.deepEqual(lines.apply(1203, message), kept);
   assert.deepEqual(lines.apply(9999, said(1, "who")), kept);
   assert.deepEqual(kept, [{ key: "1203:u:1", speaker: "Lee", text: "hi" }]);
+  assert.equal(lines.apply(1203, said("t-2", "by name")).at(-1).key, "1203:u:t-2", "a turn id may be a string");
 });
 test("only the newest 200 lines are kept", () => {
   const lines = words();
