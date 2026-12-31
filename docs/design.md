@@ -734,7 +734,7 @@ which the Portal reads as an Auth access token.
 
 | Method and path | Who | Answer |
 | --- | --- | --- |
-| `POST /api/stoa/discussions` `{ projectId }` | Owner | 201 `{ id, link, linkOn: true }`. 409 `room_open` with `{ id }`; 429 `daily_limit`; 404 `no_project`; 409 `connect_agora` when the Console connection must be made again; 409 `no_certificate`; 503 `agora_unavailable` when Agora Console can't be reached |
+| `POST /api/stoa/discussions` `{ projectId }` | Owner | 201 `{ id, link, linkOn: true }`. 409 `room_open` with `{ id }`; 429 `daily_limit`; 404 `no_project`; 409 `connect_agora` when Agora Console isn't connected or must be connected again; 409 `no_certificate`; 503 `agora_unavailable` when Agora Console can't be reached |
 | `POST /api/stoa/discussions/<id>/enter` | Owner | An entry (below); each of the owner's devices that enters is its own owner row |
 | `POST /api/stoa/discussions/<id>/voices` `{ people: [uid, …] }` | Owner | `{ epoch, appId, channel, voices: [{ uid, hears, name, token, expiresAt }] }`: for each named person now in the room, their voice uid's token |
 | `PUT /api/stoa/discussions/<id>/link` `{ on }` | Owner | `{ link, linkOn }`; `link` is null when off |
