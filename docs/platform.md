@@ -261,6 +261,8 @@ the browser:
 | `POST /stations/reports`, `GET /stations/changes` | not accepted | `station.report`, from a Station's `s-` client (`sub` is the Station's owner, or for the built-in Station the `s-` client itself) |
 | Billing account, checkout and manage | account | not accepted |
 | Stoa spaces (create, own, admin), profile, radar, signaling | account (spaces) or guest | not accepted |
+| `POST /stoa/discussions`; `POST /stoa/discussions/<id>/enter`, `/voices`, `/end`; `PUT /stoa/discussions/<id>/link`; `DELETE /stoa/discussions/<id>/people/<uid>` | not accepted | `stoa:rooms` ([Discussion rooms](#discussion-rooms)) |
+| `POST /stoa/discussions/join`, `/stoa/discussions/<id>/beat`, `/leave` | anyone with the link; the guest cookie | a guest sends `X-Stoa-Guest` and no token (a join neither); an owner's beat and leave: `stoa:rooms` ([Discussion rooms](#discussion-rooms)) |
 
 Bearer errors:
 
@@ -528,6 +530,65 @@ the `wasm32-unknown-unknown` target, and clang with `llvm-ar` for zlib). The
 tests rebuild Astation's eight captured tokens byte for byte. Stoa's call and
 signaling tokens use the same module; only the opt-in RTM channel permissions
 (`AGORA_RTM_PERMISSIONS`) still use `agora-token`, which atem-core doesn't cover.
+
+## Discussion Rooms
+
+A discussion room ([design §3.17](design.md#317-discussion-rooms)) lets people join an owner's real-time voice
+discussion in Astation through a link, with no account. The owner's own Agora project pays, through their Agora Console
+connection; the Portal keeps the room, its link, who is in it and their Agora tokens, and holds the project's
+certificate only in this process's memory while the room lives. Astation calls the owner's routes with the one
+sign-in's access token; guests join on the page at `/stoa/j/<token>` or in Astation.
+
+The owner's routes exist only under `/api/v1` and need `stoa:rooms`. A guest's join, beat and leave are at
+`/api/stoa/discussions/…` for the browser, with the room-only guest cookie (`__Host-stoa_guest`, or `stoa_guest` over
+http), and at `/api/v1/stoa/discussions/…` for apps, with the header `X-Stoa-Guest: <guestToken>` from the join's
+answer. A guest's calls under `/api/v1` carry `X-Stoa-Guest` and no `Authorization` header; a join carries neither. An
+owner's beat and leave carry the access token. The table writes the browser's paths; apps call the same paths with
+`/api/v1` in place of `/api`.
+
+| Method and path | Who | Answer |
+| --- | --- | --- |
+| `POST /api/stoa/discussions` `{ projectId }` | Owner | 201 `{ id, link, linkOn: true }`. 409 `room_open` with `{ id }`; 429 `daily_limit`; 404 `no_project`; 409 `connect_agora` when Agora Console isn't connected or must be connected again; 409 `no_certificate`; 503 `agora_unavailable` when Agora Console can't be reached |
+| `POST /api/stoa/discussions/<id>/enter` | Owner | An entry (design §3.17); each of the owner's devices that enters is its own owner row |
+| `POST /api/stoa/discussions/<id>/voices` `{ people: [uid, …] }` | Owner | `{ epoch, appId, channel, voices: [{ uid, hears, name, token, expiresAt }] }`: for each named person now in the room, their voice uid's token |
+| `PUT /api/stoa/discussions/<id>/link` `{ on }` | Owner | `{ link, linkOn }`; `link` is null when off |
+| `DELETE /api/stoa/discussions/<id>/people/<uid>` | Owner | `{ epoch, link }`: the guest is out, a new epoch and a new link. Owner rows can't be taken out |
+| `POST /api/stoa/discussions/<id>/end` | Owner | `{ ended: true }` |
+| `POST /api/stoa/discussions/join` `{ token, name }` | Anyone with a link | 201: an entry, with `guestToken`; the browser also gets it as a cookie. 403 `link_off` (also an unknown or old link); 410 `ended`; 409 `full`; 422 `name`; 429 `too_many_tries` |
+| `POST /api/stoa/discussions/<id>/beat` `{ lease, epoch }` | Anyone in it | The entry. 410 with `code` `ended`, `taken_out` or `lost`; with `ended`, also `reason`: `ended_by_owner`, `owner_left` or `project` |
+| `POST /api/stoa/discussions/<id>/leave` `{ lease }` | Anyone in it | 204 |
+
+Every error is `{ error, code, … }`: `error` is a sentence for people, and programs read `code`. Besides the codes in
+the table:
+
+- a missing, bad or expired bearer answers 401 `invalid_token` (with `WWW-Authenticate: Bearer error="invalid_token"`);
+- a token without the scope answers 403 `insufficient_scope` (with `WWW-Authenticate: Bearer error="insufficient_scope",
+  scope="stoa:rooms"`);
+- a guest's beat or leave without the cookie or the header answers 401 `guest`;
+- another account's room answers 404 `not_found`, and invalid input 422 `bad_request`;
+- once a room has ended, every request about it (enter, voices, link, people, end, beat and leave) answers 410 `ended`
+  with its `reason`.
+
+An entry, the guest cookie and the guests' page are described in design §3.17.
+
+**Limits.** One open room per account. `DISCUSSIONS_PER_DAY` sets the rooms per owner per UTC day: a whole number from
+1 to 1000, 10 when unset (100 on dev, for testing); past it, 429 `daily_limit`. At most 7 guests (409 `full`); each of
+the owner's devices that enters is its own row and takes no guest's seat. Joining: 20 tries in 10 minutes per client
+address and per link. The owner's requests: 60 a minute per account. A guest's beats and leaves: 30 a minute per guest
+and 240 a minute per client address. Past these, 429 `too_many_tries`.
+
+**Leases.** Entering or joining gives a 60-second lease. The page and the apps beat every 20 seconds with
+`{ lease, epoch }` from their last entry; a beat answers with the entry, with new tokens only when the epoch changed or
+the old ones end within 3 minutes. A room ends 5 minutes after its last owner lease has gone (or 5 minutes after it was
+made, if no owner entered) and is forgotten 48 hours after it ended.
+
+**Deployment.** The link's token is in the guests' page's path, so the page is served with
+`Referrer-Policy: no-referrer` and the Portal never logs it. A reverse proxy in front of the Portal should keep
+`/stoa/j/` out of its access logs, because the path carries the link token. Channel names are derived with
+`SPACES_SIGNALING_SECRET`.
+
+`node scripts/browser-smoke-discussions.mjs`, with `PLAYWRIGHT_CORE` and `CHROMIUM_PATH` as for the other browser
+smokes, drives the guests' page in Chromium against the Portal and a stub Agora SDK; it isn't part of `npm test`.
 
 ## Stations And Integrations
 

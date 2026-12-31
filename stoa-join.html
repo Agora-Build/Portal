@@ -7,7 +7,7 @@
   <title>Join a discussion | Agora Build</title>
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
-  <script type="module" src="/stoa-join.js"></script>
+  <script type="module" src="/script.js"></script><script type="module" src="/stoa-join.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -15,11 +15,51 @@
     <header class="site-header">
       <a class="wordmark" href="/" aria-label="Agora Build home"><span class="brand-symbol" aria-hidden="true">b_</span><span>agora<span class="brand-dot">.</span>build<small>THE BUILDER'S FOUNDRY</small></span></a>
       <nav id="site-nav" class="site-nav" aria-label="Main navigation"><a href="/">The floor</a><a href="/explore/">Projects</a><a href="/stoa/">Stoa</a><a href="/radar/">Radar</a><a href="/marketplaces/">Marketplaces</a><a href="/account/">Account</a><a class="nav-github" href="https://github.com/Agora-Build" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">&#8599;</span></a></nav>
+      <div class="header-actions"><button class="button button-small" type="button" data-join data-guest-label="Take a seat" data-member-label="Your profile">Take a seat <span aria-hidden="true">+</span></button><button type="button" class="nav-toggle" aria-controls="site-nav" aria-expanded="false" aria-label="Toggle navigation"><span></span><span></span></button></div>
     </header>
     <main id="main" class="main-content">
-      <h1 id="discussion-title">Join a discussion</h1>
+      <section class="discussion" aria-labelledby="discussion-title">
+        <p class="kicker">THE STOA / DISCUSSION</p>
+        <h1 id="discussion-title">Join a discussion</h1>
+        <p class="discussion-status" id="discussion-status" role="status" aria-live="polite"></p>
+        <button class="button button-small" type="button" id="discussion-again" hidden>Join again</button>
+        <form class="discussion-form" id="discussion-form">
+          <label for="discussion-name">Your name</label>
+          <div class="discussion-form-row"><input id="discussion-name" name="name" required autocomplete="name"><button class="button" type="submit">Join</button></div>
+        </form>
+        <p class="discussion-apps" id="discussion-apps"><a class="button button-secondary button-small" id="discussion-astation">Open in Astation</a><a class="button button-secondary button-small" id="discussion-get" hidden>Get Astation</a></p>
+        <div class="discussion-room" id="discussion-room" hidden>
+          <div class="discussion-screens" id="discussion-screens" role="region" aria-label="Shared screen" hidden></div>
+          <div class="discussion-panel">
+            <div class="discussion-controls"><button class="button button-small" type="button" id="discussion-mic" aria-disabled="true">Microphone off</button><button class="button button-secondary button-small" type="button" id="discussion-leave">Leave</button></div>
+            <h2 class="discussion-heading" id="discussion-people-title">Here now</h2>
+            <ul class="discussion-people" id="discussion-people" aria-labelledby="discussion-people-title"></ul>
+            <h2 class="discussion-heading" id="discussion-words-title">What is said</h2>
+            <ol class="discussion-words" id="discussion-words" role="log" aria-labelledby="discussion-words-title"></ol>
+          </div>
+        </div>
+      </section>
     </main>
     <footer class="site-footer"><span>The frontier is a shared workspace.</span><a href="https://github.com/Agora-Build" target="_blank" rel="noopener noreferrer">Open minds. Open doors. <span aria-hidden="true">&#8599;</span></a></footer>
   </div>
+  <dialog id="join-dialog" aria-labelledby="join-title">
+    <div class="dialog-head"><span class="kicker">YOUR PLACE IN THE HOUSE</span><button class="close-button" type="button" data-close aria-label="Close profile form">&times;</button></div>
+    <h2 id="join-title">Pull up a chair.</h2>
+    <p class="dialog-intro">Good connections start with honest intent. Your profile and participation in rooms are public. Sign in to keep access across devices, or continue with this browser.</p>
+    <form id="profile-form" class="stack-form">
+      <div class="form-row"><label>Your name<input name="name" required minlength="2" maxlength="60" autocomplete="name" placeholder="What should we call you?"></label><label>Location <span class="optional">optional</span><input name="location" maxlength="80" placeholder="City or remote" autocomplete="address-level2"></label></div>
+      <label>A little about you<textarea name="bio" required minlength="2" maxlength="400" rows="2" placeholder="Your work, experience, or interests."></textarea></label>
+      <label>Your real intent <span class="required-label">required</span><textarea name="intent" required minlength="2" maxlength="400" rows="3" placeholder="I am building a voice agent for language practice. I need help making interruptions feel natural."></textarea></label>
+      <label>Who would you like to meet? <span class="optional">optional</span><input name="lookingFor" maxlength="300" placeholder="Audio engineers, language teachers, people building similar things."></label>
+      <label>Skills & interests <span class="optional">comma separated, up to 8</span><input name="skills" required maxlength="327" placeholder="Rust, voice AI, WebRTC"></label>
+      <label>A public contact link<input name="contact" type="url" required maxlength="240" placeholder="https://github.com/yourname"></label>
+      <label class="checkbox-label"><input name="monitor" type="checkbox"><span>Keep a radar on my intent.<small>When connected, web search checks public sources for relevant people and resources. Your intent and interests are sent to the configured model provider.</small></span></label>
+      <p class="form-note">Your profile and room activity are shared with the foundry. Model search may use its public text. Save your intent here; keep personal or sensitive details out.</p>
+      <p id="profile-error" class="form-error" role="alert"></p>
+      <div class="dialog-actions"><button class="button" id="profile-submit" type="submit">Join the house</button><button class="delete-button" id="profile-delete" type="button" hidden>Remove my profile</button></div>
+    </form>
+  </dialog>
+  <dialog id="person-dialog" aria-labelledby="person-title"><div class="dialog-head"><span class="kicker">BUILDER PROFILE</span><button class="close-button" type="button" data-close aria-label="Close builder profile">&times;</button></div><div id="profile-content"></div></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

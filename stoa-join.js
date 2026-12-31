@@ -1,1 +1,217 @@
-// The guests' page of a discussion room (docs/design.md §3.17); the page itself comes with the next change.
+// The guests' page of a discussion room (docs/design.md §3.17). A guest types a name and joins through the link in this
+// page's address. The page keeps the lease, hears the people and their voice AIs, shows the owner's shared screen and
+// the voice AI's written words, and has a microphone that starts off. All text is set as text, never as HTML.
+import { api, el } from "./script.js";
+import { createRtcClient } from "./world/rtc-client.js";
+import { loadAgora } from "./world/sdk.js";
+import { createLease } from "./stoa/lease.js";
+import { createAssembler, createWords } from "./stoa/transcript.js";
+
+// Astation's download page. "Get Astation" shows only once it is set.
+const GET_ASTATION_URL = "";
+const ownerTitle = (owner) => "Join " + owner + "'s discussion";
+const MIC_ON = "Microphone on";
+const MIC_OFF = "Microphone off";
+// What the page says for each code the Portal answers with.
+const STATUS = {
+  link_off: "This link isn't on. Ask for a new one.",
+  ended: "This discussion has ended.",
+  full: "This discussion is full.",
+  name: "Choose a name of 1 to 40 characters.",
+  too_many_tries: "Too many tries. Wait a few minutes and try again.",
+  taken_out: "You were taken out of this discussion.",
+  lost: "The connection was lost."
+};
+const JOINING = "Joining...";
+const JOINED = "You're in. Your microphone is off until you turn it on.";
+const LEFT = "You left the discussion.";
+const NO_CALL = "The call couldn't load in this browser, so you can't hear or speak here. You still see who is here.";
+const UNREACHABLE = "The discussion couldn't be reached. Check your connection and try again.";
+
+const $ = (selector) => document.querySelector(selector);
+const title = $("#discussion-title"), status = $("#discussion-status"), form = $("#discussion-form"), again = $("#discussion-again");
+const apps = $("#discussion-apps"), room = $("#discussion-room"), screens = $("#discussion-screens"), mic = $("#discussion-mic");
+const leave = $("#discussion-leave"), peopleList = $("#discussion-people"), wordsList = $("#discussion-words");
+const token = location.pathname.slice("/stoa/j/".length);
+$("#discussion-astation").href = "astation://stoa/j/" + token;
+if (GET_ASTATION_URL) Object.assign($("#discussion-get"), { href: GET_ASTATION_URL, hidden: false });
+
+// The visit the page is in (its last entry, its lease and its call), or null. The SDK is loaded once.
+let here = null, name = "", joining = false, AgoraRTC = null;
+const tiles = new Map(), shown = new Map();
+const say = (text) => { status.textContent = text; };
+
+// Focus moves only off a control that was just hidden, never away from where the person is.
+function refocus(target) {
+  const active = document.activeElement;
+  if (!active || active === document.body || active.closest("[hidden]")) target.focus();
+}
+
+async function join() {
+  if (joining || here) return;
+  joining = true;
+  say(JOINING);
+  try { start(await api("/api/stoa/discussions/join", { method: "POST", body: JSON.stringify({ token, name }) })); }
+  catch (error) { say(STATUS[error.data?.code] || (error.status ? error.message : UNREACHABLE)); }
+  finally { joining = false; }
+}
+
+function start(entry) {
+  const visit = { entry, lease: null, rtc: null, asked: new Set(), assembler: createAssembler() };
+  visit.words = createWords({ nameOf: (voice) => visit.entry.people.find((person) => person.voice === voice)?.name ?? null });
+  here = visit;
+  title.textContent = ownerTitle(entry.owner);
+  form.hidden = apps.hidden = again.hidden = true;
+  room.hidden = false;
+  shown.clear();
+  wordsList.replaceChildren();
+  showPeople(visit);
+  say(JOINED);
+  visit.lease = createLease({ api, base: "/api/stoa/discussions/" + entry.id, beatPath: "/beat", body: () => ({ lease: visit.entry.lease, epoch: visit.entry.epoch }),
+    onAccess: (next) => beat(visit, next), onLost: (error) => lost(visit, error.data?.code) });
+  render(visit);
+  connect(visit, false);
+}
+
+// A beat's answer has the people now, and a token only when it renewed one; until then the last one stays.
+function beat(visit, next) {
+  if (here !== visit) return;
+  const moved = next.channel !== visit.entry.channel;
+  visit.entry = { ...next, me: next.me.token ? next.me : visit.entry.me };
+  showPeople(visit);
+  if (moved) move(visit); else visit.rtc?.recheck();
+}
+
+// Taking somebody out moves the room to a new channel: the call leaves the old one and joins the new, with the
+// microphone as it was. A call still being set up joins the new channel by itself.
+async function move(visit) {
+  const old = visit.rtc;
+  if (!old) return;
+  const audio = old.snapshot().audio;
+  visit.rtc = null;
+  render(visit);
+  await old.leave();
+  if (here === visit && !visit.rtc) connect(visit, audio);
+}
+
+// The call. Without the SDK or a microphone the page still shows the people and the words.
+async function connect(visit, audio) {
+  if (!AgoraRTC) {
+    try { ({ AgoraRTC } = await loadAgora()); }
+    catch { if (here === visit) { say(NO_CALL); refocus(leave); } return; }
+  }
+  if (here !== visit || visit.rtc) return;
+  AgoraRTC.setLogLevel?.(3);
+  const call = createRtcClient({
+    AgoraRTC,
+    // A renewal beats at once, and a beat brings a new token when the old one ends within 3 minutes.
+    fetchCredentials: async (uid) => {
+      if (uid !== undefined) await visit.lease.beatNow({ force: true });
+      const { appId, channel, me } = visit.entry;
+      return { appId, channel, uid: me.uid, token: me.token };
+    },
+    subscribe: (user, media) => allows(visit, user.uid, media),
+    onMessage: (uid, payload) => heard(visit, uid, payload),
+    screenOf: (uid) => visit.entry.people.some((row) => row.uid === uid && row.role === "owner"),
+    onChange: () => { if (visit.rtc === call) render(visit); },
+    onError: (message) => { if (visit.rtc === call) say(message); },
+    onEnded: (message) => { if (visit.rtc === call && out(visit)) { visit.lease.leave(); say(message); again.hidden = false; refocus(again); } }
+  });
+  visit.rtc = call;
+  render(visit);
+  if (await call.join({ audio }) && visit.rtc === call) refocus(mic);
+}
+
+// Audio only from the people in the room and their voice AIs; video only from an owner, whose video is the shared
+// screen. Nothing else is subscribed to, so nothing else costs or shows.
+function allows(visit, uid, media) {
+  const { people } = visit.entry;
+  const person = people.find((row) => row.uid === uid), voice = people.some((row) => row.voice === uid);
+  // Somebody published before a beat named them: one beat at once, and its answer asks again.
+  if (!person && !voice && !visit.asked.has(uid)) { visit.asked.add(uid); visit.lease.beatNow(); }
+  return media === "video" ? person?.role === "owner" : Boolean(person || voice);
+}
+
+// Written words come only from the voice uids, as Agora's voice AI sends them over the data stream.
+function heard(visit, uid, payload) {
+  if (here !== visit || !visit.entry.people.some((row) => row.voice === uid)) return;
+  const message = visit.assembler.push(uid, typeof payload === "string" ? payload : new TextDecoder().decode(payload));
+  if (message) showWords(visit.words.apply(uid, message));
+}
+
+// Each turn's line changes in place, so the log announces only what is new; it follows the newest words when it was
+// already at the end.
+function showWords(lines) {
+  const atEnd = wordsList.scrollTop + wordsList.clientHeight >= wordsList.scrollHeight - 4;
+  const keep = new Set(lines.map((line) => line.key));
+  for (const [key, item] of shown) if (!keep.has(key)) { item.remove(); shown.delete(key); }
+  for (const line of lines) {
+    let item = shown.get(line.key);
+    if (!item) { item = el("li", {}, [el("strong", { text: line.speaker }), el("span")]); shown.set(line.key, item); wordsList.append(item); }
+    if (item.lastChild.textContent !== line.text) item.lastChild.textContent = line.text;
+  }
+  if (atEnd) wordsList.scrollTop = wordsList.scrollHeight;
+}
+
+// Each of the owner's devices is its own row; the owner is listed once.
+function showPeople(visit) {
+  const { people, me } = visit.entry;
+  const listed = people.filter((row, index) => row.role !== "owner" || people.findIndex((other) => other.role === "owner") === index);
+  peopleList.replaceChildren(...listed.map((row) => el("li", { class: "discussion-person" }, [
+    el("span", { text: row.uid === me.uid ? row.name + " (you)" : row.name }),
+    row.role === "owner" ? el("span", { class: "discussion-badge", text: "Owner" }) : null
+  ])));
+}
+
+// The microphone button and the owner's shared screen, from the call's snapshot.
+function render(visit) {
+  const now = visit.rtc?.snapshot();
+  mic.textContent = now?.audio ? MIC_ON : MIC_OFF;
+  mic.setAttribute("aria-disabled", String(!now?.joined));
+  const sharing = (now?.peers || []).filter((peer) => peer.video);
+  for (const [uid, tile] of tiles) if (!sharing.some((peer) => peer.uid === uid)) { tile.remove(); tiles.delete(uid); }
+  for (const peer of sharing) {
+    if (tiles.has(peer.uid)) continue;
+    const tile = el("div", { class: "discussion-screen" });
+    screens.append(tile);
+    tiles.set(peer.uid, tile);
+    visit.rtc.play(peer.uid, tile);
+  }
+  screens.hidden = tiles.size === 0;
+}
+
+// Out of the room: the lease stops and the call is left. False when the page was no longer in this visit.
+function out(visit) {
+  if (here !== visit) return false;
+  here = null;
+  visit.lease.stop();
+  const call = visit.rtc;
+  visit.rtc = null;
+  render(visit);
+  call?.leave();
+  room.hidden = true;
+  return true;
+}
+
+// The lease ended: taken out, the room ended, or lost (another tab of this browser joined, or the beats stopped).
+function lost(visit, code) {
+  if (!out(visit)) return;
+  say(STATUS[code] || STATUS.lost);
+  again.hidden = code === "ended" || code === "taken_out";
+  if (!again.hidden) refocus(again);
+}
+
+// Leaving shows the form again. Closing the page leaves with a beacon, so it still reaches the Portal.
+function leaveRoom(closing) {
+  const visit = here;
+  if (!visit || !out(visit)) return;
+  if (closing) visit.lease.leaveOnUnload(); else visit.lease.leave();
+  form.hidden = apps.hidden = false;
+  say(LEFT);
+}
+
+form.addEventListener("submit", (event) => { event.preventDefault(); name = form.elements.name.value; join(); });
+again.addEventListener("click", join);
+mic.addEventListener("click", () => here?.rtc?.toggle("audio"));
+leave.addEventListener("click", () => { leaveRoom(false); refocus($("#discussion-name")); });
+addEventListener("pagehide", () => leaveRoom(true));

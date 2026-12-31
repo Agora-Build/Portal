@@ -19,7 +19,7 @@ test("sign-in is one step: no modal anywhere, and every Sign in goes to /auth/lo
   }
   const script = await read("script.js");
   assert.match(script, /export const signInHref = \(\) => "\/auth\/login\?returnTo=" \+ encodeURIComponent\(returnTarget\(\)\)/);
-  assert.match(script, /export const seatHref = \(\) => "\/account\/\?returnTo=" \+ encodeURIComponent\(location\.pathname \+ location\.search\)/);
+  assert.match(script, /export const seatHref = \(\) => "\/account\/\?returnTo=" \+ encodeURIComponent\(here\(\)\)/);
   assert.match(script, /location\.assign\(signInHref\(\)\)/);
   assert.match(script, /link\.href = seat \? seatHref\(\) : signInHref\(\)/);
   assert.doesNotMatch(script, /innerHTML/);

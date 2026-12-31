@@ -617,3 +617,29 @@ dialog h2 { font-size: 30px; line-height: 1.25; font-weight: 500; letter-spacing
 .stack-form select { display: block; width: 100%; margin-top: 7px; padding: 11px 28px 11px 12px; font-size: 14px; }
 .stack-form .form-row > label { min-width: 0; }
 @media (max-width: 560px) { #space-dialog .form-row, #manage-dialog .form-row { grid-template-columns: 1fr; gap: 18px; } }
+
+/* A discussion room's guests' page (stoa-join.html). */
+.discussion h1 { margin: 6px 0 14px; font-size: clamp(30px, 4vw, 46px); font-weight: 500; letter-spacing: -1.5px; overflow-wrap: anywhere; }
+.discussion-status { min-height: 1.6em; margin: 0 0 18px; font-size: 14px; color: var(--muted); }
+.discussion-status + .button { margin-bottom: 18px; }
+.discussion-form { display: grid; gap: 7px; max-width: 480px; margin-bottom: 18px; }
+.discussion-form label { font-size: 13px; font-weight: 500; }
+.discussion-form-row { display: flex; gap: 8px; }
+.discussion-form input { flex: 1; min-width: 0; padding: 11px 12px; border: 1px solid #cdd3bd; border-radius: 3px; font: inherit; font-size: 14px; color: var(--ink); background: #fdfef7; }
+.discussion-form input:focus { outline: 2px solid #8c9e74; outline-offset: 1px; }
+.discussion-apps { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+.discussion-room { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 18px; align-items: start; }
+.discussion-screens[hidden] + .discussion-panel { grid-column: 1 / -1; max-width: 720px; }
+.discussion-screens { display: grid; gap: 8px; min-width: 0; }
+.discussion-screen { position: relative; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 5px; background: #202824; }
+.discussion-panel { min-width: 0; padding: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }
+.discussion-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.discussion-controls [aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
+.discussion-heading { margin: 22px 0 10px; font: 500 12px var(--mono); letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
+.discussion-people, .discussion-words { list-style: none; margin: 0; padding: 0; }
+.discussion-person { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 0; font-size: 14px; overflow-wrap: anywhere; }
+.discussion-badge { font: 10px var(--mono); letter-spacing: 1px; text-transform: uppercase; color: var(--accent); border: 1px solid currentColor; border-radius: 3px; padding: 1px 5px; }
+.discussion-words { max-height: 320px; overflow-y: auto; font-size: 14px; }
+.discussion-words li { padding: 4px 0; overflow-wrap: anywhere; }
+.discussion-words strong { font-weight: 600; margin-right: 6px; }
+@media (max-width: 900px) { .discussion-room { grid-template-columns: 1fr; } }

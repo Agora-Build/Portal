@@ -232,3 +232,29 @@ test("screenOf says whose video is a screen, in the snapshot and when playing", 
   rtc.play(1201, element); rtc.play(1301, element);
   assert.deepEqual([owner.videoTrack.played[0][1], guest.videoTrack.played[0][1]], [{ fit: "contain" }, { fit: "cover" }]);
 });
+test("recheck asks the subscribe rule again about refused tracks still published, and subscribes each once", async () => {
+  const sdk = fakeAgora(), subscribed = [];
+  let allowed = new Set();
+  const rtc = createRtcClient({ AgoraRTC: sdk, fetchCredentials: async () => credentials(), subscribe: (user, media) => allowed.has(user.uid + " " + media) });
+  await rtc.join({});
+  const [client] = sdk.clients, late = { uid: 1301 }, gone = { uid: 1401 }, real = client.subscribe;
+  client.subscribe = (who, media) => { subscribed.push([who.uid, media]); return real(who, media); };
+  for (const user of [late, gone]) { client.remoteUsers.push(user); client.emit("user-published", user, "audio"); }
+  client.emit("user-published", late, "video");
+  rtc.recheck();
+  await tick();
+  assert.deepEqual(subscribed, [], "the rule still refuses");
+  client.emit("user-unpublished", gone, "audio");
+  allowed = new Set(["1301 audio", "1401 audio"]);
+  rtc.recheck();
+  await tick();
+  assert.deepEqual(subscribed, [[1301, "audio"]], "only a refused track that is still published, where the rule now allows it");
+  assert.equal(late.audioTrack.played.length, 1);
+  assert.deepEqual(rtc.snapshot().peers, [{ uid: 1301, audio: true, video: false, screen: false }, { uid: 1401, audio: false, video: false, screen: false }]);
+  rtc.recheck();
+  await tick();
+  assert.deepEqual(subscribed, [[1301, "audio"]], "a subscribed track isn't asked for again");
+  await rtc.leave();
+  rtc.recheck();
+  assert.deepEqual(subscribed, [[1301, "audio"]], "nothing after leaving");
+});

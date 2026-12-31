@@ -121,6 +121,8 @@ Built-in themes live in `themes/` (Agora, Minimal, Cyberpunk) and are validated 
 
 Visitors can switch their own view to Minimal; `/stoa/?theme=cyberpunk` previews a theme. Movement works with click or tap and with the arrow keys or WASD; the side panel offers the same actions for keyboard and screen reader users.
 
+Discussion rooms let people join an owner's real-time voice discussion in Astation through a link (`/stoa/j/<token>`), with no account; their routes, limits and `DISCUSSIONS_PER_DAY` are in [the platform guide](docs/platform.md#discussion-rooms).
+
 ## The physical forge
 
 Demo days, hackathons, and whiteboard sessions are core community activities. The homepage offers a session-planning entry point for each. Start a space in the Stoa with your real intent, include a place and time in the session purpose, and share the invite with collaborators. Use the same workspace to prepare online and reconnect after meeting in person. These are planning tools; the site does not advertise invented events, venues, or attendees.

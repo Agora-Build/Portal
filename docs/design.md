@@ -197,8 +197,8 @@ Status: [Partly built] — `PLATFORM_ADMINS` still exists; moving it behind the 
 ## 3. Spaces and the Stoa
 
 Status: [Partly built] — the plaza, lot rooms, people's own spaces, live presence and messages, calls, hosting,
-decorating and themes are built; team messages and DMs over Agora Chat, most discovery hooks, the work for larger
-crowds, discussion rooms (§3.17), and sessions without an agent with the canvas (§3.18) are not.
+decorating and themes are built, and discussion rooms (§3.17) are built on dev; team messages and DMs over Agora Chat,
+most discovery hooks, the work for larger crowds, and sessions without an agent with the canvas (§3.18) are not.
 
 The Stoa is the first space type: a walkable plaza with first-come rooms, plus worlds that people create for
 themselves. How to configure and run it is in the README: [Stoa spaces](../README.md#stoa-spaces) and
@@ -632,8 +632,10 @@ channels, per-person rate limits and proximity audio are not built.
 
 ### 3.17 Discussion rooms
 
-Status: [Not built] — agreed with Astation on 2026-12-31 (Astation's design pages `chat-ui-ai.html` sections 9, 10 and
-13, and `room-contract.html`); the owner said yes to building it on dev the same day. Production Auth needs its own yes.
+Status: [Built] in the Portal, on dev (Auth's `stoa:rooms` on dev since 2026-12-31); production needs the owner's yes.
+Agreed with Astation on 2026-12-31 (Astation's design pages `chat-ui-ai.html` sections 9, 10 and 13, and
+`room-contract.html`); the owner said yes to building it on dev the same day. The routes, limits and settings are in
+the platform guide's [Discussion rooms](platform.md#discussion-rooms).
 
 A discussion room lets other people join an owner's real-time voice discussion in Astation (the owner and Agora's voice
 AI) through a link. Guests type a name and join, with no account. They hear the owner, each other and the voice AI,
@@ -1035,8 +1037,9 @@ Status: [Built]
 
 Sign-in and session routes (`/auth/login`, `/auth/callback`, `/auth/backchannel-logout`, `POST /api/auth/logout`,
 `GET /api/auth/config`, `GET /api/me`) are in the platform guide's sign-in sections. The app API under `/api/v1` is in
-[Apps: IdP access tokens and scopes](platform.md#apps-idp-access-tokens-and-scopes), and the Stations and integrations
-routes in [Routes](platform.md#routes).
+[Apps: IdP access tokens and scopes](platform.md#apps-idp-access-tokens-and-scopes), the Stations and integrations
+routes in [Routes](platform.md#routes), and the discussion rooms' routes (§3.17) in
+[Discussion rooms](platform.md#discussion-rooms).
 
 ### 7.4 Errors
 
