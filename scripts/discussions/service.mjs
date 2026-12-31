@@ -155,14 +155,16 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
         return { entry: entryFor(state, room, person, lease, signed, at), guestToken };
       });
     },
-    // A new lease, and a new token only when fewer than renewBelowS seconds are left on it or the epoch has moved on.
+    // A new lease, and a new token only when fewer than renewBelowS seconds are left on it, or when the room's epoch
+    // is past the row's last token or isn't the caller's (the answer that carried the new token may have been lost).
     async beat(id, who, input) {
-      const lease = input?.lease;
+      const { lease, epoch } = input || {};
+      if (!Number.isInteger(epoch) || epoch < 0) throw new AppError(422, "Send the epoch of your last entry.", { code: "bad_request" });
       const certificate = await certificateFor(attending(await store.snapshot(), id, who, lease, now()).room);
       return store.transaction((state) => {
         const at = now(), { room, person } = attending(state, id, who, lease, at);
         person.leaseExpiresAt = at + LIMITS.leaseMs;
-        const renew = person.tokenExpiresAt - at < LIMITS.renewBelowS * 1000 || person.epochSeen < room.epoch;
+        const renew = person.tokenExpiresAt - at < LIMITS.renewBelowS * 1000 || person.epochSeen < room.epoch || epoch !== room.epoch;
         return entryFor(state, room, person, lease, renew ? issue(room, person, certificate, at) : null, at);
       });
     },

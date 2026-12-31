@@ -225,14 +225,20 @@ test("a beat echoes the lease and keeps the token until fewer than 180 seconds a
   assert.equal(JSON.stringify(await store.snapshot()).includes(entry.lease), false);
 });
 
-test("a beat on a new epoch renews the token for the new channel", async (t) => {
+test("a beat renews the token for the new channel until the caller sends the new epoch", async (t) => {
   const { store, discussions, open } = await setup(t);
   const { id, entry } = await open();
   await store.transaction((state) => { state.discussions[0].epoch = 1; });
-  const moved = await discussions.beat(id, { ownerId }, { lease: entry.lease, epoch: 0 });
+  const beat = (epoch) => discussions.beat(id, { ownerId }, { lease: entry.lease, epoch });
+  const moved = await beat(0);
   assert.deepEqual([moved.epoch, moved.channel], [1, channelFor(secret, id, 1)]);
   assert.deepEqual(privileges(moved.me.token), [{ privileges: { 1: 1800, 2: 1800, 3: 1800 }, account: String(entry.me.uid), channel: moved.channel }]);
-  assert.deepEqual((await discussions.beat(id, { ownerId }, { lease: entry.lease, epoch: 1 })).me, { uid: entry.me.uid });
+  // That answer was lost on the way: the caller still sends the old epoch, and gets a token for the new channel again.
+  const again = await beat(0);
+  assert.deepEqual(privileges(again.me.token), [{ privileges: { 1: 1800, 2: 1800, 3: 1800 }, account: String(entry.me.uid), channel: moved.channel }]);
+  assert.deepEqual((await beat(1)).me, { uid: entry.me.uid });
+  for (const bad of [undefined, null, -1, 0.5, "1", Number.NaN]) await assert.rejects(beat(bad), failure(422, "bad_request"), String(bad));
+  await assert.rejects(discussions.beat(id, { ownerId }), failure(422, "bad_request"));
 });
 
 test("a beat without its own live lease is lost", async (t) => {
@@ -243,7 +249,6 @@ test("a beat without its own live lease is lost", async (t) => {
   const lost = failure(410, "lost");
   await assert.rejects(discussions.beat(id, { guestToken }, { lease: "x".repeat(43), epoch: 0 }), lost);
   await assert.rejects(discussions.beat(id, { guestToken }, { epoch: 0 }), lost);
-  await assert.rejects(discussions.beat(id, { guestToken }), lost);
   await assert.rejects(discussions.beat(id, { guestToken }, { lease: owner.lease, epoch: 0 }), lost);
   await assert.rejects(discussions.beat(id, { guestToken: "x".repeat(43) }, { lease: entry.lease, epoch: 0 }), lost);
   await assert.rejects(discussions.beat(id, {}, { lease: entry.lease, epoch: 0 }), lost);
