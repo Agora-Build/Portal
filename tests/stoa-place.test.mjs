@@ -252,3 +252,21 @@ test("extra heartbeats run one at a time and at most one every two seconds, and 
   assert.equal(await lease.beatNow(), undefined);
   assert.equal(calls, 3, "nothing runs after stop");
 });
+test("a lease with a base and a body beats and leaves there with JSON, and its beacon is a JSON blob", async () => {
+  const calls = [], beacons = [], accesses = [];
+  let beat, epoch = 0;
+  const api = async (path, options) => { calls.push([path, options]); return { epoch: 1 }; };
+  const lease = createLease({ api, base: "/api/stoa/discussions/x", body: () => ({ lease: "l", epoch }), onAccess: (access) => { accesses.push(access); epoch = access.epoch; }, repeat: (callback) => { beat = callback; return 1; }, stopRepeat() {}, beacon: (url, data) => beacons.push([url, data]) });
+  await beat();
+  await beat();
+  assert.deepEqual(calls, [["/api/stoa/discussions/x/beat", { method: "POST", body: '{"lease":"l","epoch":0}' }], ["/api/stoa/discussions/x/beat", { method: "POST", body: '{"lease":"l","epoch":1}' }]]);
+  assert.equal(accesses.length, 2);
+  await lease.leave();
+  assert.deepEqual(calls.at(-1), ["/api/stoa/discussions/x/leave", { method: "POST", body: '{"lease":"l","epoch":1}' }]);
+  lease.leaveOnUnload();
+  const [[url, data]] = beacons;
+  assert.equal(url, "/api/stoa/discussions/x/leave");
+  assert.ok(data instanceof Blob);
+  assert.equal(data.type, "application/json");
+  assert.deepEqual(JSON.parse(await data.text()), { lease: "l", epoch: 1 });
+});
