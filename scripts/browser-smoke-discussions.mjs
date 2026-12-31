@@ -13,8 +13,8 @@
 //
 // At each viewport it checks: Referrer-Policy and no quiet sign-in trip; the name form, Open in Astation, Get Astation
 // hidden; joining with the keyboard; the people (owner and guests); the microphone starting off, then on; the owner's
-// video subscribed and a guest's not, the owner's screen shown; written words with their speaker, and none starting
-// with "["; a late speaker heard after one beat at once; a second tab losing the first ("Join again"); somebody else
+// video subscribed and a guest's not, the owner's screen shown; who is talking, from volume levels; written words with
+// their speaker, and none starting with "["; a late speaker heard after one beat at once; a second tab losing the first ("Join again"); somebody else
 // taken out moving the call to the new channel; taken out; ended; without the SDK still the people and a status; a
 // full room; a link turned off; no horizontal overflow; no console errors; and the link's token in no other address
 // and no server log line. With SCREENSHOT_DIR set, it saves the joined page at each viewport there.
@@ -77,7 +77,7 @@ console.log("        Portal " + origin);
 
 // A stub AgoraRTC: it records what the page asks of it and lets this script play the other people in the call.
 const STUB_RTC = `(() => {
-  const record = { joins: [], subscribed: [], published: [], microphones: 0, plays: [] };
+  const record = { joins: [], subscribed: [], published: [], microphones: 0, plays: [], volume: false };
   let current = null;
   const track = (kind, uid) => ({ kind, enabled: true, async setEnabled(value) { this.enabled = value; }, close() {}, stop() {}, on() {},
     play(element, options) { record.plays.push([uid, kind, options?.fit || null]); if (element) { const video = document.createElement("div"); video.className = "stub-video"; element.append(video); } } });
@@ -92,7 +92,7 @@ const STUB_RTC = `(() => {
         async leave() { client.connectionState = "DISCONNECTED"; if (current === client) current = null; },
         async publish(tracks) { for (const one of [].concat(tracks)) record.published.push(one.kind); },
         async subscribe(user, media) { record.subscribed.push([user.uid, media]); user[media + "Track"] = track(media, user.uid); },
-        async renewToken() {} };
+        async renewToken() {}, enableAudioVolumeIndicator() { record.volume = true; } };
       return client;
     },
     async createMicrophoneAudioTrack() { record.microphones += 1; return track("audio", "me"); },
@@ -108,7 +108,8 @@ const STUB_RTC = `(() => {
       current.emit("user-published", user, media);
       return true;
     },
-    message(uid, text) { if (!current) return false; current.emit("stream-message", uid, new TextEncoder().encode(text)); return true; }
+    message(uid, text) { if (!current) return false; current.emit("stream-message", uid, new TextEncoder().encode(text)); return true; },
+    volume(levels) { if (!current) return false; current.emit("volume-indicator", levels); return true; }
   };
 })();`;
 
@@ -240,6 +241,19 @@ async function flow(browser, viewport, index) {
       check(await subscribed(page, ownerUid, "audio") && await subscribed(page, tomUid, "audio") && await subscribed(page, ownerVoice, "audio"), tag + "audio from the owner, the guest and the owner's voice AI is subscribed");
       await page.locator("#discussion-screens").waitFor({ state: "visible", timeout: 3000 });
       check(await page.locator("#discussion-screens .discussion-screen .stub-video").count() === 1 && (await record(page)).plays.some(([uid, kind, fit]) => uid === ownerUid && kind === "video" && fit === "contain"), tag + "the owner's screen plays in the page, fitted whole");
+    });
+
+    await step(tag + "who is talking", async () => {
+      const me = (await record(page)).joins.at(-1).uid;
+      const talking = () => page.locator("#discussion-people li").evaluateAll((items) => items.filter((item) => item.querySelector(".discussion-talking")?.textContent === "talking").map((item) => item.firstChild.textContent));
+      check((await record(page)).volume, tag + "the call asks Agora for volume levels");
+      await page.evaluate((levels) => window.__rtc.volume(levels), [{ uid: ownerUid, level: 40 }, { uid: me, level: 30 }, { uid: tomUid, level: 2 }]);
+      await until(async () => (await talking()).length === 2, "two people talking");
+      check(JSON.stringify(await talking()) === JSON.stringify(["Lee", "Ada (you)"]) && await page.locator("#discussion-people .discussion-talking").first().isVisible(), tag + "the owner and you show \"talking\" with its dot; a quiet guest doesn't");
+      check(await page.locator("#discussion-people").evaluate((list) => !list.closest("[aria-live], [role=log], [role=status]")), tag + "the people list is outside any live region");
+      await page.evaluate((levels) => window.__rtc.volume(levels), [{ uid: tomUid, level: 50 }, { uid: me, level: 1 }]);
+      await until(async () => JSON.stringify(await talking()) === JSON.stringify(["Tom"]), "only Tom talking");
+      check(true, tag + "the next event moves the marks: only Tom shows talking");
     });
 
     await step(tag + "written words", async () => {

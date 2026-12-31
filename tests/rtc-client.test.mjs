@@ -21,6 +21,7 @@ function fakeAgora({ deny = null } = {}) {
         async publish(tracks) { client.published.push(...[].concat(tracks)); },
         async subscribe(user, media) { user[media + "Track"] = fakeTrack(media); },
         async renewToken(token) { client.renewed.push(token); },
+        enableAudioVolumeIndicator() { client.volumes = true; },
         removeAllListeners() { client.listeners = {}; }
       };
       sdk.clients.push(client);
@@ -257,4 +258,19 @@ test("recheck asks the subscribe rule again about refused tracks still published
   await rtc.leave();
   rtc.recheck();
   assert.deepEqual(subscribed, [[1301, "audio"]], "nothing after leaving");
+});
+test("onVolume turns on Agora's volume indicator and passes on each event's levels until the call is left", async () => {
+  const sdk = fakeAgora(), heard = [];
+  const quiet = createRtcClient({ AgoraRTC: sdk, fetchCredentials: async () => credentials() });
+  await quiet.join({});
+  assert.equal(sdk.clients[0].volumes, undefined, "not asked for without onVolume");
+  const rtc = createRtcClient({ AgoraRTC: sdk, fetchCredentials: async () => credentials(), onVolume: (levels) => heard.push(levels) });
+  await rtc.join({});
+  const client = sdk.clients[1], levels = [{ uid: me, level: 40 }, { uid: 1301, level: 2 }], late = client.listeners["volume-indicator"];
+  assert.equal(client.volumes, true);
+  client.emit("volume-indicator", levels);
+  assert.deepEqual(heard, [levels]);
+  await rtc.leave();
+  late([{ uid: me, level: 50 }]);
+  assert.equal(heard.length, 1, "nothing after leaving");
 });

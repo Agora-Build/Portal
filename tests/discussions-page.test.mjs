@@ -141,3 +141,21 @@ test("the page and every module it imports are served as JavaScript", async (t) 
   }
   for (const module of ["/world/rtc-client.js", "/world/sdk.js", "/stoa/lease.js", "/stoa/transcript.js"]) assert.ok(seen.has(module), module);
 });
+
+test("who is talking: the call's volume levels mark each person's row as text, outside any live region", async () => {
+  const [script, html] = await Promise.all([read("stoa-join.js"), read("stoa-join.html")]);
+  assert.match(script, /const TALKING = "talking";/);
+  assert.match(script, /const TALKING_LEVEL = 5;/);
+  assert.match(body(script, "connect"), /onVolume: \(levels\) => \{ if \(visit\.rtc === call\) talk\(visit, levels\); \}/);
+  // Each event replaces the last, so a mark clears when the next event no longer has that uid high.
+  const talk = body(script, "talk");
+  assert.match(talk, /const next = new Set\(levels\.filter\(\(entry\) => entry\.level > TALKING_LEVEL\)\.map\(\(entry\) => entry\.uid\)\);/);
+  assert.match(talk, /visit\.talking = next;/);
+  assert.match(body(script, "move"), /visit\.talking = new Set\(\);/);
+  // Your own row too; the owner's row for any of the owner's devices.
+  const people = body(script, "showPeople");
+  assert.match(people, /const talking = \(row\) => people\.some\(\(other\) => visit\.talking\.has\(other\.uid\) && \(other === row \|\| \(row\.role === "owner" && other\.role === "owner"\)\)\);/);
+  assert.match(people, /talking\(row\) \? el\("span", \{ class: "discussion-talking", text: TALKING \}\) : null/);
+  // The people list isn't a live region, so marks coming and going aren't read out.
+  assert.doesNotMatch(html.match(/<ul [^>]*id="discussion-people"[^>]*>/)[0], /aria-live|role="(log|status|alert)"/);
+});

@@ -12,6 +12,9 @@ const GET_ASTATION_URL = "";
 const ownerTitle = (owner) => "Join " + owner + "'s discussion";
 const MIC_ON = "Microphone on";
 const MIC_OFF = "Microphone off";
+const TALKING = "talking";
+// Agora's volume levels run from 0 to 100; above 5 is usually somebody speaking.
+const TALKING_LEVEL = 5;
 // What the page says for each code the Portal answers with.
 const STATUS = {
   link_off: "This link isn't on. Ask for a new one.",
@@ -57,7 +60,7 @@ async function join() {
 }
 
 function start(entry) {
-  const visit = { entry, lease: null, rtc: null, asked: new Set(), assembler: createAssembler() };
+  const visit = { entry, lease: null, rtc: null, asked: new Set(), talking: new Set(), assembler: createAssembler() };
   visit.words = createWords({ nameOf: (voice) => visit.entry.people.find((person) => person.voice === voice)?.name ?? null });
   here = visit;
   title.textContent = ownerTitle(entry.owner);
@@ -89,6 +92,8 @@ async function move(visit) {
   if (!old) return;
   const audio = old.snapshot().audio;
   visit.rtc = null;
+  visit.talking = new Set();
+  showPeople(visit);
   render(visit);
   await old.leave();
   if (here === visit && !visit.rtc) connect(visit, audio);
@@ -112,6 +117,7 @@ async function connect(visit, audio) {
     },
     subscribe: (user, media) => allows(visit, user.uid, media),
     onMessage: (uid, payload) => heard(visit, uid, payload),
+    onVolume: (levels) => { if (visit.rtc === call) talk(visit, levels); },
     screenOf: (uid) => visit.entry.people.some((row) => row.uid === uid && row.role === "owner"),
     onChange: () => { if (visit.rtc === call) render(visit); },
     onError: (message) => { if (visit.rtc === call) say(message); },
@@ -139,6 +145,15 @@ function heard(visit, uid, payload) {
   if (message) showWords(visit.words.apply(uid, message));
 }
 
+// Who is talking, from the call's volume levels every two seconds. Each event replaces the last, so a mark clears when
+// the next event no longer has that uid high.
+function talk(visit, levels) {
+  const next = new Set(levels.filter((entry) => entry.level > TALKING_LEVEL).map((entry) => entry.uid));
+  if (next.size === visit.talking.size && [...next].every((uid) => visit.talking.has(uid))) return;
+  visit.talking = next;
+  showPeople(visit);
+}
+
 // Each turn's line changes in place, so the log announces only what is new; it follows the newest words when it was
 // already at the end.
 function showWords(lines) {
@@ -153,13 +168,16 @@ function showWords(lines) {
   if (atEnd) wordsList.scrollTop = wordsList.scrollHeight;
 }
 
-// Each of the owner's devices is its own row; the owner is listed once.
+// Each of the owner's devices is its own row; the owner is listed once, talking when any of their devices is. The
+// list is no live region, so marks that come and go aren't read out.
 function showPeople(visit) {
   const { people, me } = visit.entry;
   const listed = people.filter((row, index) => row.role !== "owner" || people.findIndex((other) => other.role === "owner") === index);
+  const talking = (row) => people.some((other) => visit.talking.has(other.uid) && (other === row || (row.role === "owner" && other.role === "owner")));
   peopleList.replaceChildren(...listed.map((row) => el("li", { class: "discussion-person" }, [
     el("span", { text: row.uid === me.uid ? row.name + " (you)" : row.name }),
-    row.role === "owner" ? el("span", { class: "discussion-badge", text: "Owner" }) : null
+    row.role === "owner" ? el("span", { class: "discussion-badge", text: "Owner" }) : null,
+    talking(row) ? el("span", { class: "discussion-talking", text: TALKING }) : null
   ])));
 }
 

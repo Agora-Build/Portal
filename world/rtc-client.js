@@ -8,7 +8,7 @@ export function mediaError(error) {
   return "The call could not complete that action. Check your connection and try again.";
 }
 
-export function createRtcClient({ AgoraRTC, fetchCredentials, onChange = () => {}, onError = () => {}, onEnded = () => {}, subscribe = () => true, onMessage = null, screenOf = isScreen }) {
+export function createRtcClient({ AgoraRTC, fetchCredentials, onChange = () => {}, onError = () => {}, onEnded = () => {}, subscribe = () => true, onMessage = null, onVolume = null, screenOf = isScreen }) {
   let client = null, credentials = null, audio = null, video = null, screen = null, joined = false, busy = false, closed = false, renewing = null, audioBlocked = false, work = Promise.resolve(), leaving = null;
   const remote = new Map();
   const snapshot = () => ({ joined, busy, closed, uid: credentials?.uid || null, screenUid: credentials?.screenUid || null, audio: Boolean(audio?.enabled), video: Boolean(video?.enabled), screen: Boolean(screen), audioBlocked, peers: [...remote.values()].map((peer) => ({ uid: peer.uid, audio: peer.audio, video: peer.video, screen: screenOf(peer.uid) })) });
@@ -70,6 +70,8 @@ export function createRtcClient({ AgoraRTC, fetchCredentials, onChange = () => {
     });
     client.on("connection-state-change", (next, previous) => { if (next === "DISCONNECTED" && previous !== "DISCONNECTING" && joined) end("The call disconnected. Join again when you're ready."); });
     if (onMessage) client.on("stream-message", (uid, payload) => { if (!closed) onMessage(uid, payload); });
+    // Agora's volume levels, [{ uid, level }] with your own uid among them, every two seconds once asked for.
+    if (onVolume) { client.enableAudioVolumeIndicator(); client.on("volume-indicator", (levels) => { if (!closed) onVolume(levels); }); }
     watchToken(client);
   }
   async function enable(kind) {
