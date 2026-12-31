@@ -802,10 +802,10 @@ dev first; production needs the owner's own yes.
 
 ### 3.18 Sessions without an agent, and the canvas
 
-Status: [Not built] — a proposal from Astation's contract draft 4 (2026-12-31), the second step after §3.17. Astation
-relayed two owner decisions of 2026-12-31: the canvas is a Stoa service like voice and the shared screen, and
-everybody draws. Building this, and choosing its live connection (below), need the owner's yes in the Portal's own
-session.
+Status: [Not built] — from Astation's contract draft 4 (2026-12-31), the second step after §3.17. Astation relayed
+two owner decisions of 2026-12-31: the canvas is a Stoa service like voice and the shared screen, and everybody draws.
+The owner said yes on 2026-12-31 to building it after §3.17, over Agora Signaling, on dev. Astation's wire reference
+for the canvas is its `room-contract.html`.
 
 A session is a discussion room (§3.17). Two kinds have the same services, voice, the shared screen and the canvas:
 - **With an agent**: made from a real-time discussion in Astation. The voice AI is in it.
@@ -1102,8 +1102,8 @@ D28, the Astation inbox) is listed in [integrations.md](integrations.md).
   ([§3.14](#314-discovery-hooks)).
 - [Not built] Admins choosing the plaza's theme ([§3.12](#312-world-engine-maps-and-themes)).
 - [Not built] An avatar character editor and profile photos on avatars ([§3.12](#312-world-engine-maps-and-themes)).
-- [Not built] Sessions without an agent, and the canvas everybody draws on; they wait for the owner's yes and the choice
-  of their live connection ([§3.18](#318-sessions-without-an-agent-and-the-canvas)).
+- [Not built] Sessions without an agent, and the canvas everybody draws on, over Agora Signaling; next after the
+  discussion rooms ([§3.18](#318-sessions-without-an-agent-and-the-canvas)).
 
 **Scale** ([§3.16](#316-scale))
 
