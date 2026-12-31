@@ -198,7 +198,7 @@ Status: [Partly built] — `PLATFORM_ADMINS` still exists; moving it behind the 
 
 Status: [Partly built] — the plaza, lot rooms, people's own spaces, live presence and messages, calls, hosting,
 decorating and themes are built; team messages and DMs over Agora Chat, most discovery hooks, the work for larger
-crowds and discussion rooms (§3.17) are not.
+crowds, discussion rooms (§3.17), and sessions without an agent with the canvas (§3.18) are not.
 
 The Stoa is the first space type: a walkable plaza with first-come rooms, plus worlds that people create for
 themselves. How to configure and run it is in the README: [Stoa spaces](../README.md#stoa-spaces) and
@@ -677,8 +677,9 @@ numbers.
 `"discussion:" + id + ":" + epoch`). Taking somebody out raises the epoch, so everybody else and the voice AIs move to
 a new channel, and the old tokens are useless there.
 
-**Tokens** are AccessToken2, signed with atem-core (§4) with the room's project. Every RTC token uses explicit
-privileges:
+**Tokens** are AccessToken2 with the room's project, and each carries only the privileges its role is given. They are
+built with `agora-token`'s AccessToken2, as the Stoa's Signaling permission tokens are, because atem-core (§4) builds
+explicit tokens only with every privilege set; the tests check each against atem-core's decoder and signature check:
 - The owner's uid: join, audio and video (the shared screen), 30 minutes.
 - A guest's uid: join and audio, 10 minutes.
 - A voice uid: join, audio and data, 30 minutes, with a Signaling login for the same uid as a string ("1203") in the
@@ -714,7 +715,7 @@ ends.
 
 **Limits:**
 - One open room per account at a time.
-- 10 rooms per account per UTC day.
+- 10 rooms per account per UTC day: the setting `DISCUSSIONS_PER_DAY` (1 to 1000; 100 on dev, for testing).
 - 8 people with the owner counted once, so at most 7 guests. A second device of the owner takes no guest's seat.
 - Joining: 20 tries per client address and per link in 10 minutes.
 - The owner's other requests: 60 a minute.
@@ -743,6 +744,9 @@ which the Portal reads as an Auth access token.
 | `POST /api/stoa/discussions/<id>/beat` `{ lease, epoch }` | Anyone in it | The entry. 410 with `code` `ended`, `taken_out` or `lost`; with `ended`, also `reason`: `ended_by_owner`, `owner_left` or `project` |
 | `POST /api/stoa/discussions/<id>/leave` `{ lease }` | Anyone in it | 204 |
 
+Once a room has ended, every request about it (enter, voices, link, people, end, beat and leave) answers 410 `ended`
+with its `reason`, so an app needs one path. A room that is no longer kept counts as ended by its owner.
+
 Every error is the Portal's `{ error }` (§7.4): `error` is a sentence for people, and `code` carries the value above
 for programs, for example `{ "error": "You already have an open discussion room.", "code": "room_open", "id": "…" }`
 or `{ "error": "This discussion has ended.", "code": "ended", "reason": "project" }`. Programs read `code`, never
@@ -751,13 +755,14 @@ or `{ "error": "This discussion has ended.", "code": "ended", "reason": "project
 **An entry:**
 
 ```
-{ "id": "…", "lease": "…", "epoch": 3, "appId": "…", "channel": "ab-d-…", "linkOn": true,
+{ "id": "…", "lease": "…", "epoch": 3, "appId": "…", "channel": "ab-d-…", "voiceAI": true, "linkOn": true,
   "owner": "Lee", "endsAt": null,
   "me": { "uid": 1201, "token": "…", "expiresAt": 1798680000000 },
   "people": [ { "uid": 1201, "name": "Lee", "role": "owner", "voice": 1203 },
               { "uid": 1301, "name": "Tom", "role": "guest", "voice": 1303 } ] }
 ```
 
+- `voiceAI` is always `true` in these rooms; `false` comes with sessions without an agent (§3.18).
 - `linkOn` appears only in an owner's entry.
 - `endsAt` is set while the room is ending because no owner is in it.
 - `guestToken` appears only in a guest's join answer.
@@ -793,6 +798,86 @@ lives. Browser POSTs keep the Portal's cross-site check.
 the `astation`, `astation-ios` and `astation-android` clients' `scopes`, and their `confirmation` text for the Portal
 covers it ("… and open discussion rooms that people join with a link"). It is a configuration change only. It goes to
 dev first; production needs the owner's own yes.
+
+### 3.18 Sessions without an agent, and the canvas
+
+Status: [Not built] — a proposal from Astation's contract draft 4 (2026-12-31), the second step after §3.17. Astation
+relayed two owner decisions of 2026-12-31: the canvas is a Stoa service like voice and the shared screen, and
+everybody draws. Building this, and choosing its live connection (below), need the owner's yes in the Portal's own
+session.
+
+A session is a discussion room (§3.17). Two kinds have the same services, voice, the shared screen and the canvas:
+- **With an agent**: made from a real-time discussion in Astation. The voice AI is in it.
+- **Without an agent**: people only, no voice AI. It is made in Astation (New Session) or at agora.build.
+
+#### Sessions without an agent
+
+- **The same room.** It has the same record, link, guests' page, limits and owner's project. Making one takes
+  `voiceAI`: `POST /api/stoa/discussions` `{ projectId, voiceAI }`. Astation sends `true` from a real-time discussion and
+  `false` for New Session. The browser always sends `false`.
+- **With `voiceAI: false`:**
+  - people have no `voice` uid;
+  - `voices` answers 409 `no_voice_ai`;
+  - every entry says `"voiceAI": false`, and the page leaves out the written words.
+- **The owner in the browser.** The owner's routes also answer at `/api/stoa/discussions/…` with the account's session
+  cookie and the Portal's cross-site check: make, enter, link, take out, end, canvas, beat and leave. The browser needs
+  no `stoa:rooms`, which is for apps.
+- **The open room.** `GET /api/stoa/discussions` (an owner) answers
+  `{ room: { id, voiceAI, linkOn, canvas, createdAt, people } | null }`, where `people` is a count. Astation can then
+  open a room made in the browser, and the other way round. The answer has no link, because only its hash is kept. A
+  device that needs a link turns on a new one.
+- **The owner's page** at `/stoa/d` (signed in):
+  - choose one of the account's Agora projects (this needs the Console connection, §4) and start;
+  - copy the link, share the screen (the owner's token has video), take somebody out, and end;
+  - inside, it is the guests' page with the owner's buttons.
+
+#### The canvas
+
+- **On or off.** `PUT /api/stoa/discussions/<id>/canvas` `{ on }` (owner) answers `{ canvas }`. A room without an agent
+  has it on from the start. In a room with an agent the owner turns it on with Draw Together, and the owner's app then
+  sends its canvas. The Portal keeps only the flag, never the canvas.
+- **The live connection: Agora Signaling** on the owner's project, which then needs Signaling switched on. This keeps
+  two of the Portal's rules (§1), that it never relays real-time traffic and never holds message content, and keeps
+  routing non-sticky (§3.16).
+  - **Channel:** `ab-c-` + the first 24 hex characters of HMAC-SHA256(`SPACES_SIGNALING_SECRET`,
+    `"canvas:" + id + ":" + epoch`).
+  - **Key:** HMAC-SHA256(`SPACES_SIGNALING_SECRET`, `"canvas-key:" + id + ":" + epoch`), an AES-256-GCM key in
+    base64url. Messages are sealed as on the Stoa's channels (§3.9).
+  - While the canvas is on, a lease holder's entry has `"live": { channel, key, token, expiresAt }`. `token` is a
+    Signaling login for `String(uid)`, renewed as the RTC token is.
+  - Taking somebody out raises the epoch, so the channel and key change, and the person taken out gets neither.
+- **The owner's device keeps the canvas.** The keeper is the owner row with the lowest uid in the room (in the first
+  version there is only one), so every client knows it from `people`. The keeper holds it and numbers the changes. The others send it `draw`. It
+  checks each change with the shared rules and sends everybody `drawn`.
+  - Clients take `drawn` and `canvas` only from the keeper's uid. They know who sent a message from Signaling, whose
+    login is bound to the uid by its token.
+  - A keeper that starts without a canvas (a reload, a restart) sends `sync` first and takes the copy with the highest
+    `v` from anybody before it numbers anything new.
+  - A client keeps its own draws until it sees them in `drawn`, and sends them again after a `sync`. The keeper takes a
+    (`by`, `n`) only once.
+  - When no owner device is in, drawing waits. The room ends 5 minutes later anyway (§3.17).
+- **Messages** (Astation's draft 4):
+  - `{"op":"sync"}`: a late joiner, or anybody who missed a number, asks for all of it;
+  - `{"op":"canvas","v","canvas"}`: the keeper's answer. A Signaling message is limited in size (32 KB), so a large
+    canvas comes in parts, as the written words do (`id|part|total|base64`);
+  - `{"op":"draw","n","changes"}`: at most 50 changes;
+  - `{"op":"drawn","v","by","n","changes"}`: what was taken, in order. A change that broke a rule is left out, so the
+    one who drew it takes it back.
+
+  Changes are `add`, `change` and `remove`: things can be moved, resized and changed after they are drawn, and an
+  arrow holds on to a thing by its id. A line is sent once, when it is finished. The board is 1000 wide, its height
+  comes with the canvas, and numbers have one decimal.
+
+  `by` is `"owner"` for any owner row and a guest's uid as text. The voice AI and the coding agent draw through the
+  owner's app, as `"voice"` and `"agent"`.
+- **The rules** are Astation's `canvas-rules.mjs` (`Canvas.draw(changes, by)`) and its examples `canvas-cases.json`.
+  The Portal vendors them for its page as `stoa/canvas-rules.mjs`, without the file writing, and tests the page with
+  the examples. A guest changes only its own things, and the owner everything. A guest's new ids begin with its uid
+  (`1301-1`). Each person has at most 200 things.
+- **The guests' page** gets the canvas with the same tools. It has no Clear and no Send to Claude.
+- **The alternative**, a WebSocket at the Portal that keeps each canvas in memory, would change the two rules above. It
+  would also need every room on one Portal process, and a restart would lose the canvas until the owner's app sent it
+  again. Only the owner chooses it.
 
 ## 4. Agora Console connection and Agora tokens
 
@@ -1011,6 +1096,8 @@ D28, the Astation inbox) is listed in [integrations.md](integrations.md).
   ([§3.14](#314-discovery-hooks)).
 - [Not built] Admins choosing the plaza's theme ([§3.12](#312-world-engine-maps-and-themes)).
 - [Not built] An avatar character editor and profile photos on avatars ([§3.12](#312-world-engine-maps-and-themes)).
+- [Not built] Sessions without an agent, and the canvas everybody draws on; they wait for the owner's yes and the choice
+  of their live connection ([§3.18](#318-sessions-without-an-agent-and-the-canvas)).
 
 **Scale** ([§3.16](#316-scale))
 
