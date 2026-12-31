@@ -844,18 +844,18 @@ A session is a discussion room (§3.17). Two kinds have the same services, voice
     `"canvas:" + id + ":" + epoch`).
   - **Key:** HMAC-SHA256(`SPACES_SIGNALING_SECRET`, `"canvas-key:" + id + ":" + epoch`), an AES-256-GCM key in
     base64url. Messages are sealed as on the Stoa's channels (§3.9).
-  - While the canvas is on, a lease holder's entry has `"live": { channel, key, token, expiresAt, keeper }`. `token`
-    is a Signaling login for `String(uid)`, renewed as the RTC token is. `keeper` is the uid of the owner row that came
-    in first and is still in; the Portal sets it.
+  - While the canvas is on, a lease holder's entry has `"live": { channel, key, token, expiresAt }`. `token` is a
+    Signaling login for `String(uid)`, renewed as the RTC token is.
   - Taking somebody out raises the epoch, so the channel and key change, and the person taken out gets neither.
-- **The owner's device keeps the canvas.** The keeper (`live.keeper`) holds it and numbers the changes. The others
+- **The owner's device keeps the canvas.** The keeper is the owner row with the lowest uid in `people`, so every
+  client knows it without a field. It holds the canvas and numbers the changes. The others
   send it `draw`. It checks each change with the shared rules and answers every `draw` with a `drawn`, also when
   nothing was taken.
   - Clients take `drawn` and `canvas` only from the keeper's uid. They know who sent a message from Signaling, whose
     login is bound to the uid by its token.
   - A keeper goes on with the canvas it saved on its own device (the apps save it; the page keeps it in IndexedDB for
-    the room). It never takes a copy from a guest, who could have changed what others drew. With none, the canvas
-    starts empty.
+    the room). Without one it may ask the owner's other device; otherwise the canvas starts empty. It never takes a
+    guest's copy, which a guest could have changed.
   - A client shows the keeper's copy with its own open changes on top, and after a `sync` sends again only what the
     copy doesn't have. Sending a change twice does no harm: the rules add an id only once. New ids never repeat, also
     after a reload: `<uid>-<random>`.
