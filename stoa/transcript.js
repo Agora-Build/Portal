@@ -32,16 +32,17 @@ export function createAssembler() {
 }
 
 // One line for each turn of each speaker, in the order the turns first appeared. A turn's new text replaces its old.
+// Lines are kept per channel too: a voice AI restarted on a room's new channel counts its turns from the start again.
 export function createWords({ nameOf }) {
   const lines = new Map();
   return {
-    apply(voiceUid, message) {
+    apply(voiceUid, message, channel = "") {
       const kind = KINDS.get(message?.object), turn = message?.turn_id;
       const text = typeof message?.text === "string" ? message.text.trim() : "";
       const speaker = kind === "u" ? nameOf(voiceUid) : "Voice AI";
       // Words that begin with "[" are notes to the voice AI, not speech.
       if (kind && (typeof turn === "number" || typeof turn === "string") && text && !text.startsWith("[") && speaker != null) {
-        const key = voiceUid + ":" + kind + ":" + turn;
+        const key = (channel && channel + ":") + voiceUid + ":" + kind + ":" + turn;
         lines.set(key, { key, speaker, text });
         if (lines.size > 200) lines.delete(lines.keys().next().value);
       }

@@ -566,6 +566,7 @@ the table:
   scope="stoa:rooms"`);
 - a guest's beat or leave without the cookie or the header answers 401 `guest`;
 - another account's room answers 404 `not_found`, and invalid input 422 `bad_request`;
+- taking out one of the owner's own rows answers 403 `owner`;
 - once a room has ended, every request about it (enter, voices, link, people, end, beat and leave) answers 410 `ended`
   with its `reason`.
 

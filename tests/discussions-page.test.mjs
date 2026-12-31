@@ -28,7 +28,6 @@ test("the page has the name form, a polite status, the controls, and lists with 
   assert.match(html, /<a class="button button-secondary button-small" id="discussion-astation">Open in Astation<\/a>/);
   assert.match(html, /<a class="button button-secondary button-small" id="discussion-get" hidden>Get Astation<\/a>/);
   assert.match(html, /<div class="discussion-room" id="discussion-room" hidden>/);
-  assert.match(html, /id="discussion-screens" role="region" aria-label="Shared screen" hidden>/);
   assert.match(html, /<button class="button button-small" type="button" id="discussion-mic" aria-disabled="true">Microphone off<\/button>/);
   assert.match(html, /<button class="button button-secondary button-small" type="button" id="discussion-leave">Leave<\/button>/);
   for (const [list, id, tag] of [["people", "discussion-people", "ul"], ["words", "discussion-words", "ol"]]) {
@@ -90,7 +89,7 @@ test("written words come only from the voice uids, through createWords", async (
   assert.match(script, /import \{ createAssembler, createWords \} from "\.\/stoa\/transcript\.js";/);
   const heard = body(script, "heard");
   assert.match(heard, /if \(here !== visit \|\| !visit\.entry\.people\.some\(\(row\) => row\.voice === uid\)\) return;/);
-  assert.match(heard, /if \(message\) showWords\(visit\.words\.apply\(uid, message\)\);/);
+  assert.match(heard, /if \(message\) showWords\(visit\.words\.apply\(uid, message, visit\.entry\.channel\)\);/);
   assert.match(body(script, "start"), /createWords\(\{ nameOf: \(voice\) => visit\.entry\.people\.find\(\(person\) => person\.voice === voice\)\?\.name \?\? null \}\)/);
   // A line is text: the speaker and the words, each set with textContent.
   assert.match(body(script, "showWords"), /el\("li", \{\}, \[el\("strong", \{ text: line\.speaker \}\), el\("span"\)\]\)/);
@@ -158,4 +157,23 @@ test("who is talking: the call's volume levels mark each person's row as text, o
   assert.match(people, /talking\(row\) \? el\("span", \{ class: "discussion-talking", text: TALKING \}\) : null/);
   // The people list isn't a live region, so marks coming and going aren't read out.
   assert.doesNotMatch(html.match(/<ul [^>]*id="discussion-people"[^>]*>/)[0], /aria-live|role="(log|status|alert)"/);
+});
+
+test("blocked autoplay shows Play call audio; the joined note and the empty screen area say what is true", async () => {
+  const [script, html] = await Promise.all([read("stoa-join.js"), read("stoa-join.html")]);
+  // As in the Stoa's calls: the button shows while the browser blocks the call's audio, and a click plays it.
+  assert.match(html, /<button class="button button-secondary button-small" type="button" id="discussion-resume" hidden>Play call audio<\/button>/);
+  const render = body(script, "render");
+  assert.match(render, /resume\.hidden = !now\?\.audioBlocked;/);
+  assert.match(script, /resume\.addEventListener\("click", \(\) => \{ here\?\.rtc\?\.resumeAudio\(\); refocus\(mic\); \}\);/);
+  // "Your microphone is off" stops once it is on, also after a channel move keeps it on.
+  assert.match(script, /const IN = "You're in\.";/);
+  assert.match(render, /if \(now\?\.audio && status\.textContent === JOINED\) say\(IN\);/);
+  // While no owner video shows, the area says so, as text.
+  assert.match(html, /<div class="discussion-screens" id="discussion-screens" role="region" aria-label="Shared screen"><p class="discussion-screen-note" id="discussion-screen-note"><\/p><\/div>/);
+  assert.match(script, /const noScreen = \(owner\) => owner \+ " isn't sharing a screen or camera\.";/);
+  assert.match(render, /note\.hidden = tiles\.size > 0;/);
+  assert.match(render, /note\.textContent = noScreen\(visit\.entry\.owner\);/);
+  // Lines are kept per channel, so a voice AI that restarts its turns on a new channel adds lines.
+  assert.match(body(script, "heard"), /showWords\(visit\.words\.apply\(uid, message, visit\.entry\.channel\)\)/);
 });

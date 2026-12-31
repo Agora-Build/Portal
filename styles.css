@@ -629,8 +629,8 @@ dialog h2 { font-size: 30px; line-height: 1.25; font-weight: 500; letter-spacing
 .discussion-form input:focus { outline: 2px solid #8c9e74; outline-offset: 1px; }
 .discussion-apps { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
 .discussion-room { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 18px; align-items: start; }
-.discussion-screens[hidden] + .discussion-panel { grid-column: 1 / -1; max-width: 720px; }
 .discussion-screens { display: grid; gap: 8px; min-width: 0; }
+.discussion-screen-note { margin: 0; padding: 18px; border: 1px dashed var(--line); border-radius: 5px; font-size: 14px; color: var(--muted); }
 .discussion-screen { position: relative; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 5px; background: #202824; }
 .discussion-panel { min-width: 0; padding: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }
 .discussion-controls { display: flex; flex-wrap: wrap; gap: 8px; }

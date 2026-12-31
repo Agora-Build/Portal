@@ -66,3 +66,12 @@ test("only the newest 200 lines are kept", () => {
   for (let turn = 1; turn <= 201; turn += 1) shown = lines.apply(1203, said(turn, "x"));
   assert.deepEqual([shown.length, shown[0].key, shown.at(-1).key], [200, "1203:u:2", "1203:u:201"]);
 });
+test("the same turn on two channels gives two lines: a voice AI restarted after a channel move counts its turns again", () => {
+  const lines = words();
+  lines.apply(1203, said(1, "before the move"), "ab-d-old");
+  assert.deepEqual(lines.apply(1203, said(1, "after the move"), "ab-d-new"), [
+    { key: "ab-d-old:1203:u:1", speaker: "Lee", text: "before the move" },
+    { key: "ab-d-new:1203:u:1", speaker: "Lee", text: "after the move" }
+  ]);
+  assert.equal(lines.apply(1203, said(1, "replaced"), "ab-d-new").at(-1).text, "replaced", "on one channel a turn still replaces its words");
+});

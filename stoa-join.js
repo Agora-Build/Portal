@@ -10,6 +10,7 @@ import { createAssembler, createWords } from "./stoa/transcript.js";
 // Astation's download page. "Get Astation" shows only once it is set.
 const GET_ASTATION_URL = "";
 const ownerTitle = (owner) => "Join " + owner + "'s discussion";
+const noScreen = (owner) => owner + " isn't sharing a screen or camera.";
 const MIC_ON = "Microphone on";
 const MIC_OFF = "Microphone off";
 const TALKING = "talking";
@@ -27,14 +28,15 @@ const STATUS = {
 };
 const JOINING = "Joining...";
 const JOINED = "You're in. Your microphone is off until you turn it on.";
+const IN = "You're in.";
 const LEFT = "You left the discussion.";
 const NO_CALL = "The call couldn't load in this browser, so you can't hear or speak here. You still see who is here.";
 const UNREACHABLE = "The discussion couldn't be reached. Check your connection and try again.";
 
 const $ = (selector) => document.querySelector(selector);
 const title = $("#discussion-title"), status = $("#discussion-status"), form = $("#discussion-form"), again = $("#discussion-again");
-const apps = $("#discussion-apps"), room = $("#discussion-room"), screens = $("#discussion-screens"), mic = $("#discussion-mic");
-const leave = $("#discussion-leave"), peopleList = $("#discussion-people"), wordsList = $("#discussion-words");
+const apps = $("#discussion-apps"), room = $("#discussion-room"), screens = $("#discussion-screens"), note = $("#discussion-screen-note");
+const mic = $("#discussion-mic"), resume = $("#discussion-resume"), leave = $("#discussion-leave"), peopleList = $("#discussion-people"), wordsList = $("#discussion-words");
 const token = location.pathname.slice("/stoa/j/".length);
 $("#discussion-astation").href = "astation://stoa/j/" + token;
 if (GET_ASTATION_URL) Object.assign($("#discussion-get"), { href: GET_ASTATION_URL, hidden: false });
@@ -142,7 +144,7 @@ function allows(visit, uid, media) {
 function heard(visit, uid, payload) {
   if (here !== visit || !visit.entry.people.some((row) => row.voice === uid)) return;
   const message = visit.assembler.push(uid, typeof payload === "string" ? payload : new TextDecoder().decode(payload));
-  if (message) showWords(visit.words.apply(uid, message));
+  if (message) showWords(visit.words.apply(uid, message, visit.entry.channel));
 }
 
 // Who is talking, from the call's volume levels every two seconds. Each event replaces the last, so a mark clears when
@@ -181,11 +183,14 @@ function showPeople(visit) {
   ])));
 }
 
-// The microphone button and the owner's shared screen, from the call's snapshot.
+// The microphone, Play call audio and the owner's shared screen, from the call's snapshot. The joined note's "microphone
+// is off" stops once it is on.
 function render(visit) {
   const now = visit.rtc?.snapshot();
   mic.textContent = now?.audio ? MIC_ON : MIC_OFF;
   mic.setAttribute("aria-disabled", String(!now?.joined));
+  if (now?.audio && status.textContent === JOINED) say(IN);
+  resume.hidden = !now?.audioBlocked;
   const sharing = (now?.peers || []).filter((peer) => peer.video);
   for (const [uid, tile] of tiles) if (!sharing.some((peer) => peer.uid === uid)) { tile.remove(); tiles.delete(uid); }
   for (const peer of sharing) {
@@ -195,7 +200,8 @@ function render(visit) {
     tiles.set(peer.uid, tile);
     visit.rtc.play(peer.uid, tile);
   }
-  screens.hidden = tiles.size === 0;
+  note.hidden = tiles.size > 0;
+  note.textContent = noScreen(visit.entry.owner);
 }
 
 // Out of the room: the lease stops and the call is left. False when the page was no longer in this visit.
@@ -231,5 +237,6 @@ function leaveRoom(closing) {
 form.addEventListener("submit", (event) => { event.preventDefault(); name = form.elements.name.value; join(); });
 again.addEventListener("click", join);
 mic.addEventListener("click", () => here?.rtc?.toggle("audio"));
+resume.addEventListener("click", () => { here?.rtc?.resumeAudio(); refocus(mic); });
 leave.addEventListener("click", () => { leaveRoom(false); refocus($("#discussion-name")); });
 addEventListener("pagehide", () => leaveRoom(true));

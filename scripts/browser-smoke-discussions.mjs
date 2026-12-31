@@ -12,12 +12,13 @@
 // user-published and stream-message. The page's clock is Playwright's, so a beat comes when this script moves it on.
 //
 // At each viewport it checks: Referrer-Policy and no quiet sign-in trip; the name form, Open in Astation, Get Astation
-// hidden; joining with the keyboard; the people (owner and guests); the microphone starting off, then on; the owner's
-// video subscribed and a guest's not, the owner's screen shown; who is talking, from volume levels; written words with
-// their speaker, and none starting with "["; a late speaker heard after one beat at once; a second tab losing the first ("Join again"); somebody else
-// taken out moving the call to the new channel; taken out; ended; without the SDK still the people and a status; a
-// full room; a link turned off; no horizontal overflow; no console errors; and the link's token in no other address
-// and no server log line. With SCREENSHOT_DIR set, it saves the joined page at each viewport there.
+// hidden; joining with the keyboard; the people (owner and guests); the microphone starting off, then on, and the
+// status with it; the owner's video subscribed and a guest's not, the owner's screen shown (and a note before); Play
+// call audio when autoplay is blocked; who is talking, from volume levels; written words with their speaker, and none
+// starting with "["; a late speaker heard after one beat at once; a second tab losing the first ("Join again");
+// somebody else taken out moving the call to the new channel; taken out; ended; without the SDK still the people and a
+// status; a full room; a link turned off; no horizontal overflow; no console errors; and the link's token in no other
+// address and no server log line. With SCREENSHOT_DIR set, it saves the joined page at each viewport there.
 import { createRequire } from "node:module";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -109,7 +110,8 @@ const STUB_RTC = `(() => {
       return true;
     },
     message(uid, text) { if (!current) return false; current.emit("stream-message", uid, new TextEncoder().encode(text)); return true; },
-    volume(levels) { if (!current) return false; current.emit("volume-indicator", levels); return true; }
+    volume(levels) { if (!current) return false; current.emit("volume-indicator", levels); return true; },
+    blockAutoplay() { window.AgoraRTC.onAutoplayFailed?.(); }
   };
 })();`;
 
@@ -234,6 +236,8 @@ async function flow(browser, viewport, index) {
     });
 
     await step(tag + "what is subscribed", async () => {
+      const note = page.locator("#discussion-screen-note");
+      check(await note.isVisible() && await note.textContent() === "Lee isn't sharing a screen or camera.", tag + "before the owner shares, the screen area says \"Lee isn't sharing a screen or camera.\"");
       await page.evaluate(([ownerUid, tomUid, ownerVoice]) => { for (const [uid, media] of [[ownerUid, "video"], [ownerUid, "audio"], [tomUid, "video"], [tomUid, "audio"], [ownerVoice, "audio"]]) window.__rtc.publish(uid, media); }, [ownerUid, tomUid, ownerVoice]);
       await until(async () => await subscribed(page, ownerUid, "video") && await subscribed(page, ownerVoice, "audio"), "the subscriptions");
       check(await subscribed(page, ownerUid, "video"), tag + "the owner's video (the shared screen) is subscribed");
@@ -241,6 +245,19 @@ async function flow(browser, viewport, index) {
       check(await subscribed(page, ownerUid, "audio") && await subscribed(page, tomUid, "audio") && await subscribed(page, ownerVoice, "audio"), tag + "audio from the owner, the guest and the owner's voice AI is subscribed");
       await page.locator("#discussion-screens").waitFor({ state: "visible", timeout: 3000 });
       check(await page.locator("#discussion-screens .discussion-screen .stub-video").count() === 1 && (await record(page)).plays.some(([uid, kind, fit]) => uid === ownerUid && kind === "video" && fit === "contain"), tag + "the owner's screen plays in the page, fitted whole");
+      check(await note.isHidden(), tag + "and the note goes");
+    });
+
+    await step(tag + "blocked autoplay", async () => {
+      const audioPlays = async () => (await record(page)).plays.filter(([, kind]) => kind === "audio").length;
+      const before = await audioPlays();
+      await page.evaluate(() => window.__rtc.blockAutoplay());
+      const button = page.getByRole("button", { name: "Play call audio" });
+      await button.waitFor({ state: "visible", timeout: 3000 });
+      check(true, tag + "when the browser blocks the call's audio, Play call audio shows");
+      await button.click();
+      await until(async () => await button.isHidden(), "Play call audio hidden");
+      check(await audioPlays() > before, tag + "a click plays the call's audio and the button goes");
     });
 
     await step(tag + "who is talking", async () => {
@@ -284,6 +301,7 @@ async function flow(browser, viewport, index) {
       await until(async () => await page.locator("#discussion-mic").textContent() === "Microphone on", "Microphone on");
       const { microphones, published } = await record(page);
       check(microphones === 1 && published.includes("audio"), tag + "Enter on the microphone turns it on and publishes it");
+      check(await statusOf(page) === "You're in.", tag + "the status no longer says the microphone is off");
     });
 
     await step(tag + "a second tab of this browser", async () => {
@@ -313,7 +331,7 @@ async function flow(browser, viewport, index) {
       await until(async () => (await record(page)).joins.length === joins + 1, "the rejoin");
       check((await record(page)).joins.at(-1).channel === channelFor(secret, id, 1), tag + "a new epoch: the call leaves and joins the new channel");
       await until(async () => await page.locator("#discussion-mic").textContent() === "Microphone on", "the microphone kept on");
-      check(true, tag + "the microphone stays as it was");
+      check(await statusOf(page) === "You're in.", tag + "the microphone stays as it was, and the status with it");
     });
 
     await step(tag + "taken out, then ended", async () => {
