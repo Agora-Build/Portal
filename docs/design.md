@@ -844,23 +844,27 @@ A session is a discussion room (§3.17). Two kinds have the same services, voice
     `"canvas:" + id + ":" + epoch`).
   - **Key:** HMAC-SHA256(`SPACES_SIGNALING_SECRET`, `"canvas-key:" + id + ":" + epoch`), an AES-256-GCM key in
     base64url. Messages are sealed as on the Stoa's channels (§3.9).
-  - While the canvas is on, a lease holder's entry has `"live": { channel, key, token, expiresAt }`. `token` is a
-    Signaling login for `String(uid)`, renewed as the RTC token is.
+  - While the canvas is on, a lease holder's entry has `"live": { channel, key, token, expiresAt, keeper }`. `token`
+    is a Signaling login for `String(uid)`, renewed as the RTC token is. `keeper` is the uid of the owner row that came
+    in first and is still in; the Portal sets it.
   - Taking somebody out raises the epoch, so the channel and key change, and the person taken out gets neither.
-- **The owner's device keeps the canvas.** The keeper is the owner row with the lowest uid in the room (in the first
-  version there is only one), so every client knows it from `people`. The keeper holds it and numbers the changes. The others send it `draw`. It
-  checks each change with the shared rules and sends everybody `drawn`.
+- **The owner's device keeps the canvas.** The keeper (`live.keeper`) holds it and numbers the changes. The others
+  send it `draw`. It checks each change with the shared rules and answers every `draw` with a `drawn`, also when
+  nothing was taken.
   - Clients take `drawn` and `canvas` only from the keeper's uid. They know who sent a message from Signaling, whose
     login is bound to the uid by its token.
-  - A keeper that starts without a canvas (a reload, a restart) sends `sync` first and takes the copy with the highest
-    `v` from anybody before it numbers anything new.
-  - A client keeps its own draws until it sees them in `drawn`, and sends them again after a `sync`. The keeper takes a
-    (`by`, `n`) only once.
+  - A keeper goes on with the canvas it saved on its own device (the apps save it; the page keeps it in IndexedDB for
+    the room). It never takes a copy from a guest, who could have changed what others drew. With none, the canvas
+    starts empty.
+  - A client shows the keeper's copy with its own open changes on top, and after a `sync` sends again only what the
+    copy doesn't have. Sending a change twice does no harm: the rules add an id only once. New ids never repeat, also
+    after a reload: `<uid>-<random>`.
   - When no owner device is in, drawing waits. The room ends 5 minutes later anyway (§3.17).
 - **Messages** (Astation's draft 4):
   - `{"op":"sync"}`: a late joiner, or anybody who missed a number, asks for all of it;
-  - `{"op":"canvas","v","canvas"}`: the keeper's answer. A Signaling message is limited in size (32 KB), so a large
-    canvas comes in parts, as the written words do (`id|part|total|base64`);
+  - `{"op":"canvas","v","part","of","canvas"}`: the keeper's answer, in plain parts. A Signaling message holds at
+    most 32 KB, so each part has whole things and at most 20 KB of JSON before sealing (a line of 500 points is under
+    10 KB). The newest `v` with all its parts replaces what one has;
   - `{"op":"draw","n","changes"}`: at most 50 changes;
   - `{"op":"drawn","v","by","n","changes"}`: what was taken, in order. A change that broke a rule is left out, so the
     one who drew it takes it back.
@@ -874,7 +878,7 @@ A session is a discussion room (§3.17). Two kinds have the same services, voice
 - **The rules** are Astation's `canvas-rules.mjs` (`Canvas.draw(changes, by)`) and its examples `canvas-cases.json`.
   The Portal vendors them for its page as `stoa/canvas-rules.mjs`, without the file writing, and tests the page with
   the examples. A guest changes only its own things, and the owner everything. A guest's new ids begin with its uid
-  (`1301-1`). Each person has at most 200 things.
+  (`1301-…`). Each person has at most 200 things.
 - **The guests' page** gets the canvas with the same tools. It has no Clear and no Send to Claude.
 - **The alternative**, a WebSocket at the Portal that keeps each canvas in memory, would change the two rules above. It
   would also need every room on one Portal process, and a restart would lose the canvas until the owner's app sent it
