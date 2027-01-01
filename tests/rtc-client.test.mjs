@@ -21,6 +21,7 @@ function fakeAgora({ deny = null } = {}) {
         async publish(tracks) { client.published.push(...[].concat(tracks)); },
         async subscribe(user, media) { user[media + "Track"] = fakeTrack(media); },
         async renewToken(token) { client.renewed.push(token); },
+        enableAudioVolumeIndicator() { client.volumes = true; },
         removeAllListeners() { client.listeners = {}; }
       };
       sdk.clients.push(client);
@@ -186,4 +187,90 @@ test("a screen client that disconnects while failing to join is reported once", 
   assert.equal(await rtc.share(), false);
   assert.equal(errors.length, 1);
   assert.equal(rtc.snapshot().screen, false);
+});
+test("a track the subscribe rule refuses is never subscribed, and each publish is asked again", async () => {
+  const sdk = fakeAgora(), asked = [], subscribed = [];
+  let videoToo = false;
+  const rtc = createRtcClient({ AgoraRTC: sdk, fetchCredentials: async () => credentials(), subscribe: (user, media) => { asked.push([user.uid, media]); return media === "audio" || videoToo; } });
+  await rtc.join({});
+  const [client] = sdk.clients, user = { uid: peer }, real = client.subscribe;
+  client.subscribe = (who, media) => { subscribed.push(media); return real(who, media); };
+  client.remoteUsers.push(user);
+  client.emit("user-published", user, "video");
+  await tick();
+  assert.deepEqual(subscribed, []);
+  assert.deepEqual(rtc.snapshot().peers, [{ uid: peer, audio: false, video: false, screen: false }], "still listed");
+  assert.equal(rtc.play(peer, {}), false);
+  client.emit("user-published", user, "audio");
+  await tick();
+  videoToo = true;
+  client.emit("user-published", user, "video");
+  await tick();
+  assert.deepEqual(subscribed, ["audio", "video"]);
+  assert.deepEqual(asked, [[peer, "video"], [peer, "audio"], [peer, "video"]]);
+  assert.deepEqual(rtc.snapshot().peers, [{ uid: peer, audio: true, video: true, screen: false }]);
+});
+test("data stream messages reach onMessage until the call is left", async () => {
+  const sdk = fakeAgora(), messages = [];
+  const rtc = createRtcClient({ AgoraRTC: sdk, fetchCredentials: async () => credentials(), onMessage: (uid, payload) => messages.push([uid, payload]) });
+  await rtc.join({});
+  const [client] = sdk.clients, payload = new Uint8Array([104, 105]), late = client.listeners["stream-message"];
+  client.emit("stream-message", 1203, payload);
+  assert.deepEqual(messages, [[1203, payload]]);
+  await rtc.leave();
+  late(1203, payload);
+  assert.equal(messages.length, 1);
+});
+test("screenOf says whose video is a screen, in the snapshot and when playing", async () => {
+  const sdk = fakeAgora();
+  const rtc = createRtcClient({ AgoraRTC: sdk, fetchCredentials: async () => credentials(), screenOf: (uid) => uid === 1201 });
+  await rtc.join({});
+  const [client] = sdk.clients, owner = { uid: 1201 }, guest = { uid: 1301 };
+  for (const user of [owner, guest]) { client.remoteUsers.push(user); client.emit("user-published", user, "video"); }
+  await tick();
+  assert.deepEqual(rtc.snapshot().peers.map((each) => [each.uid, each.screen]), [[1201, true], [1301, false]]);
+  const element = {};
+  rtc.play(1201, element); rtc.play(1301, element);
+  assert.deepEqual([owner.videoTrack.played[0][1], guest.videoTrack.played[0][1]], [{ fit: "contain" }, { fit: "cover" }]);
+});
+test("recheck asks the subscribe rule again about refused tracks still published, and subscribes each once", async () => {
+  const sdk = fakeAgora(), subscribed = [];
+  let allowed = new Set();
+  const rtc = createRtcClient({ AgoraRTC: sdk, fetchCredentials: async () => credentials(), subscribe: (user, media) => allowed.has(user.uid + " " + media) });
+  await rtc.join({});
+  const [client] = sdk.clients, late = { uid: 1301 }, gone = { uid: 1401 }, real = client.subscribe;
+  client.subscribe = (who, media) => { subscribed.push([who.uid, media]); return real(who, media); };
+  for (const user of [late, gone]) { client.remoteUsers.push(user); client.emit("user-published", user, "audio"); }
+  client.emit("user-published", late, "video");
+  rtc.recheck();
+  await tick();
+  assert.deepEqual(subscribed, [], "the rule still refuses");
+  client.emit("user-unpublished", gone, "audio");
+  allowed = new Set(["1301 audio", "1401 audio"]);
+  rtc.recheck();
+  await tick();
+  assert.deepEqual(subscribed, [[1301, "audio"]], "only a refused track that is still published, where the rule now allows it");
+  assert.equal(late.audioTrack.played.length, 1);
+  assert.deepEqual(rtc.snapshot().peers, [{ uid: 1301, audio: true, video: false, screen: false }, { uid: 1401, audio: false, video: false, screen: false }]);
+  rtc.recheck();
+  await tick();
+  assert.deepEqual(subscribed, [[1301, "audio"]], "a subscribed track isn't asked for again");
+  await rtc.leave();
+  rtc.recheck();
+  assert.deepEqual(subscribed, [[1301, "audio"]], "nothing after leaving");
+});
+test("onVolume turns on Agora's volume indicator and passes on each event's levels until the call is left", async () => {
+  const sdk = fakeAgora(), heard = [];
+  const quiet = createRtcClient({ AgoraRTC: sdk, fetchCredentials: async () => credentials() });
+  await quiet.join({});
+  assert.equal(sdk.clients[0].volumes, undefined, "not asked for without onVolume");
+  const rtc = createRtcClient({ AgoraRTC: sdk, fetchCredentials: async () => credentials(), onVolume: (levels) => heard.push(levels) });
+  await rtc.join({});
+  const client = sdk.clients[1], levels = [{ uid: me, level: 40 }, { uid: 1301, level: 2 }], late = client.listeners["volume-indicator"];
+  assert.equal(client.volumes, true);
+  client.emit("volume-indicator", levels);
+  assert.deepEqual(heard, [levels]);
+  await rtc.leave();
+  late([{ uid: me, level: 50 }]);
+  assert.equal(heard.length, 1, "nothing after leaving");
 });

@@ -45,11 +45,14 @@ let afterJoin;
 state.authConfig = null;
 // A same-site path ("/..." but never "//host" or a backslash trick), or null.
 export const samePath = (value) => typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !/[\\\r\n]/.test(value) ? value : null;
+// This page's address. A discussion room's guests' page has its link's token in the path, which no other address may
+// carry, so from there sign-in comes back to the Stoa.
+const here = () => location.pathname.startsWith("/stoa/j/") ? "/stoa/" : location.pathname + location.search;
 // Where sign-in returns to: this page, or on the account page the page that sent the visitor there.
-export const returnTarget = () => (location.pathname === "/account/" && samePath(new URLSearchParams(location.search).get("returnTo"))) || location.pathname + location.search;
+export const returnTarget = () => (location.pathname === "/account/" && samePath(new URLSearchParams(location.search).get("returnTo"))) || here();
 // Sign in is one step: straight to auth.agora.build through /auth/login. The account page also offers the browser-only choice.
 export const signInHref = () => "/auth/login?returnTo=" + encodeURIComponent(returnTarget());
-export const seatHref = () => "/account/?returnTo=" + encodeURIComponent(location.pathname + location.search);
+export const seatHref = () => "/account/?returnTo=" + encodeURIComponent(here());
 const signInUnavailable = () => Boolean(state.authConfig) && !state.authConfig.issuer;
 export function signIn() {
   if (signInUnavailable()) { notify("Sign-in is temporarily unavailable. Try again in a little while."); return; }
@@ -200,6 +203,8 @@ const SSO_CHECKED = "ab_sso_checked";
 export const markSsoChecked = () => { document.cookie = SSO_CHECKED + "=1; Path=/; SameSite=Lax" + (location.protocol === "https:" ? "; Secure" : ""); };
 Promise.all([sessionReady, authConfigReady]).then(() => {
   if (!state.sessionLoaded || state.account || !state.authConfig?.issuer) return;
+  // A discussion room's guests need no account, and the trip would take them away from the room's link.
+  if (location.pathname.startsWith("/stoa/j/")) return;
   if (document.cookie.split("; ").includes(SSO_CHECKED + "=1") || new URL(location.href).searchParams.has("signin")) return;
   markSsoChecked();
   location.replace("/auth/login?prompt=none&returnTo=" + encodeURIComponent(returnTarget()));

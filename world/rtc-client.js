@@ -8,10 +8,10 @@ export function mediaError(error) {
   return "The call could not complete that action. Check your connection and try again.";
 }
 
-export function createRtcClient({ AgoraRTC, fetchCredentials, onChange = () => {}, onError = () => {}, onEnded = () => {} }) {
+export function createRtcClient({ AgoraRTC, fetchCredentials, onChange = () => {}, onError = () => {}, onEnded = () => {}, subscribe = () => true, onMessage = null, onVolume = null, screenOf = isScreen }) {
   let client = null, credentials = null, audio = null, video = null, screen = null, joined = false, busy = false, closed = false, renewing = null, audioBlocked = false, work = Promise.resolve(), leaving = null;
   const remote = new Map();
-  const snapshot = () => ({ joined, busy, closed, uid: credentials?.uid || null, screenUid: credentials?.screenUid || null, audio: Boolean(audio?.enabled), video: Boolean(video?.enabled), screen: Boolean(screen), audioBlocked, peers: [...remote.values()].map((peer) => ({ uid: peer.uid, audio: peer.audio, video: peer.video, screen: isScreen(peer.uid) })) });
+  const snapshot = () => ({ joined, busy, closed, uid: credentials?.uid || null, screenUid: credentials?.screenUid || null, audio: Boolean(audio?.enabled), video: Boolean(video?.enabled), screen: Boolean(screen), audioBlocked, peers: [...remote.values()].map((peer) => ({ uid: peer.uid, audio: peer.audio, video: peer.video, screen: screenOf(peer.uid) })) });
   const changed = () => { if (!closed) onChange(snapshot()); };
   // One action at a time; a click while another action runs is ignored.
   function operate(action) {
@@ -42,29 +42,36 @@ export function createRtcClient({ AgoraRTC, fetchCredentials, onChange = () => {
     target.on("token-privilege-will-expire", refresh);
     target.on("token-privilege-did-expire", refresh);
   }
+  // A remote person, with the published tracks the subscribe rule refused, so recheck() can ask about them again.
+  const entry = (user) => { if (!remote.has(user.uid)) remote.set(user.uid, { uid: user.uid, user, audio: false, video: false, refused: new Set() }); return remote.get(user.uid); };
+  function take(user, media) {
+    // Agora bills subscriptions, so a refused track is never asked for; its owner is still listed.
+    if (!subscribe(user, media)) { const peer = entry(user); peer.user = user; peer.refused.add(media); changed(); return; }
+    remote.get(user.uid)?.refused.delete(media);
+    client.subscribe(user, media).then(() => {
+      if (closed || !client.remoteUsers.some((peer) => peer.uid === user.uid)) return;
+      const peer = entry(user);
+      peer.user = user; peer[media] = true;
+      if (media === "audio") user.audioTrack?.play();
+      changed();
+    }).catch(() => { if (!closed) onError("One person's audio or video could not load. It will retry when they share it again."); });
+  }
   function watch() {
     const own = (user) => user.uid === credentials.screenUid;
-    const entry = (user) => { if (!remote.has(user.uid)) remote.set(user.uid, { uid: user.uid, user, audio: false, video: false }); return remote.get(user.uid); };
     client.on("user-joined", (user) => { if (closed || own(user)) return; entry(user); changed(); });
     client.on("user-left", (user) => { remote.delete(user.uid); changed(); });
-    client.on("user-published", (user, media) => {
-      if (closed || own(user)) return;
-      client.subscribe(user, media).then(() => {
-        if (closed || !client.remoteUsers.some((peer) => peer.uid === user.uid)) return;
-        const peer = entry(user);
-        peer.user = user; peer[media] = true;
-        if (media === "audio") user.audioTrack?.play();
-        changed();
-      }).catch(() => { if (!closed) onError("One person's audio or video could not load. It will retry when they share it again."); });
-    });
+    client.on("user-published", (user, media) => { if (!closed && !own(user)) take(user, media); });
     client.on("user-unpublished", (user, media) => {
       if (closed || own(user)) return;
       if (media === "video") user.videoTrack?.stop();
       if (media === "audio") user.audioTrack?.stop();
       const peer = remote.get(user.uid);
-      if (peer) { peer[media] = false; changed(); }
+      if (peer) { peer[media] = false; peer.refused.delete(media); changed(); }
     });
     client.on("connection-state-change", (next, previous) => { if (next === "DISCONNECTED" && previous !== "DISCONNECTING" && joined) end("The call disconnected. Join again when you're ready."); });
+    if (onMessage) client.on("stream-message", (uid, payload) => { if (!closed) onMessage(uid, payload); });
+    // Agora's volume levels, [{ uid, level }] with your own uid among them, every two seconds once asked for.
+    if (onVolume) { client.enableAudioVolumeIndicator(); client.on("volume-indicator", (levels) => { if (!closed) onVolume(levels); }); }
     watchToken(client);
   }
   async function enable(kind) {
@@ -155,10 +162,13 @@ export function createRtcClient({ AgoraRTC, fetchCredentials, onChange = () => {
       const peer = remote.get(uid);
       const track = uid === credentials?.uid ? (video?.enabled ? video : null) : uid === credentials?.screenUid ? screen?.tracks[0] : peer?.video ? peer.user.videoTrack : null;
       if (!track) return false;
-      track.play(element, { fit: isScreen(uid) ? "contain" : "cover" });
+      track.play(element, { fit: screenOf(uid) ? "contain" : "cover" });
       return true;
     },
     resumeAudio() { for (const user of client?.remoteUsers || []) user.audioTrack?.play(); audioBlocked = false; changed(); },
+    // Asks the subscribe rule again about the refused tracks that are still published, for when its answer may have
+    // changed (a discussion room's roster names somebody only after they published).
+    recheck() { if (closed || !client) return; for (const peer of [...remote.values()]) for (const media of [...peer.refused]) take(peer.user, media); },
     leave
   };
 }
