@@ -822,7 +822,9 @@ voice uid leaves or joins the call.
   - `user.transcription` is what the voice AI heard, shown with the name of whom it hears at the time (none while it
     hears nobody); each one replaces the words of its turn. Words that begin with `[` are not shown.
   - The voice AI counts its turns anew each time it joins the call, so the page keeps lines per channel and per join.
-    A change of whom it hears counts as a new join too, in case its leave and join weren't seen.
+    The old voice AI repeats its last words until it leaves, so a change of whom it hears only makes a new count due:
+    it starts when the voice uid joins, or, if its leave and join weren't seen, at the first turn lower than the newest
+    one. A line keeps the speaker it first got.
   - `assistant.transcription` is what the voice AI says, shown as one "Voice AI".
 
   All text is set as text, never as HTML.

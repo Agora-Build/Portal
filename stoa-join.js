@@ -80,7 +80,7 @@ async function join() {
 }
 
 function start(entry) {
-  const visit = { entry, lease: null, rtc: null, asked: new Set(), talking: new Set(), assembler: createAssembler(), asking: false, notNow: false, putting: false, changes: 0, pace: null, voiceHere: false, voiceJoins: 0, hears: entry.hears };
+  const visit = { entry, lease: null, rtc: null, asked: new Set(), talking: new Set(), assembler: createAssembler(), asking: false, notNow: false, putting: false, changes: 0, pace: null, voiceHere: false, voiceJoins: 0, countDue: false, newestTurn: -1, hears: entry.hears };
   visit.words = createWords({ nameOf: () => heardName(visit.entry) });
   here = visit;
   title.textContent = ownerTitle(entry.owner);
@@ -183,8 +183,12 @@ function voiceSeen(visit, peers) {
   const present = peers.some((peer) => peer.uid === visit.entry.voice);
   if (present === visit.voiceHere) return;
   visit.voiceHere = present;
-  if (present) visit.voiceJoins += 1;
+  if (present) newCount(visit);
   visit.lease.beatNow();
+}
+
+function newCount(visit) {
+  visit.voiceJoins += 1; visit.countDue = false; visit.newestTurn = -1;
 }
 
 // Written words come only from the voice uid, as Agora's voice AI sends them over the data stream. A person's words are
@@ -192,6 +196,13 @@ function voiceSeen(visit, peers) {
 function heard(visit, uid, payload) {
   if (here !== visit || uid !== visit.entry.voice) return;
   const message = visit.assembler.push(uid, typeof payload === "string" ? payload : new TextDecoder().decode(payload));
+  // After whom it hears changed, a turn lower than the newest one seen is a new voice AI whose leave and join the page
+  // missed: its lines start a new count.
+  const turn = message?.turn_id;
+  if (Number.isInteger(turn)) {
+    if (visit.countDue && turn < visit.newestTurn) newCount(visit);
+    visit.newestTurn = Math.max(visit.newestTurn, turn);
+  }
   if (message) showWords(visit.words.apply(uid, message, visit.entry.channel + ":" + visit.voiceJoins));
 }
 
@@ -200,8 +211,9 @@ function heard(visit, uid, payload) {
 function showVoice(visit) {
   const { people, me, hears, owner } = visit.entry;
   const heardRow = people.find((row) => row.uid === hears), asks = asksNow(visit.entry);
-  // A new person heard is a restarted voice AI too: its turns count anew even if its leave and join were missed.
-  if (hears !== visit.hears) { visit.hears = hears; visit.voiceJoins += 1; }
+  // A new person heard means a new voice AI, but the old one repeats its last words until it leaves: a new count is
+  // only due, and starts when the new one joins or its turns start again.
+  if (hears !== visit.hears) { visit.hears = hears; visit.countDue = true; }
   const words = !heardRow ? NO_VOICE : hears === me.uid ? HEARS_YOU : hearsName(heardRow.name);
   if (wordsNote.textContent !== words) wordsNote.textContent = words;
   askButton.textContent = hears === me.uid ? DONE : asks ? CANCEL : ASK;

@@ -75,3 +75,13 @@ test("the same turn on two channels gives two lines: a voice AI restarted after 
   ]);
   assert.equal(lines.apply(1203, said(1, "replaced"), "ab-d-new").at(-1).text, "replaced", "on one channel a turn still replaces its words");
 });
+test("a turn's line keeps the speaker it first got, so words repeated after a hand-over aren't renamed", () => {
+  let heard = "Lee";
+  const lines = createWords({ nameOf: () => heard });
+  lines.apply(1203, said(3, "first words"));
+  heard = "Tom";
+  assert.deepEqual(lines.apply(1203, said(3, "first words, repeated")), [{ key: "1203:u:3", speaker: "Lee", text: "first words, repeated" }]);
+  assert.equal(lines.apply(1203, said(4, "new words")).at(-1).speaker, "Tom");
+  heard = null;
+  assert.equal(lines.apply(1203, said(4, "new words, repeated")).at(-1).text, "new words, repeated", "a line already shown keeps changing while it hears nobody");
+});
