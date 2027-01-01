@@ -78,6 +78,8 @@ test("a guest asks to talk to the voice AI on their own row, cancels, and says D
   assert.match(show, /const said = asks \? asked\(owner\) : visit\.notNow \? notNow\(owner\) : "";/);
   // An open ask that a beat no longer shows, without the voice AI hearing this guest, was the owner's "not now".
   assert.match(body(script, "beat"), /if \(visit\.asking && !asksNow\(next\)\) visit\.notNow = next\.hears !== next\.me\.uid;/);
+  // Once the voice AI hears this guest, an earlier "not now" is over.
+  assert.match(body(script, "beat"), /if \(next\.hears === next\.me\.uid\) visit\.notNow = false;/);
   // Beats every 5 seconds while the ask is open; none once the page is out.
   assert.match(body(script, "pace"), /visit\.pace = setInterval\(\(\) => visit\.lease\.beatNow\(\), ASK_BEAT_MS\);/);
   assert.match(body(script, "showVoice"), /pace\(visit, asks\);/);

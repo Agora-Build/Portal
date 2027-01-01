@@ -334,6 +334,14 @@ async function flow(browser, viewport, index) {
       await page.clock.fastForward(5000);
       await until(async () => await said.textContent() === "Lee said not now.", "the not-now note");
       check(await button.textContent() === "Ask to Talk to the Voice AI", tag + "the owner's Not Now: \"Lee said not now.\" and the button is back");
+      // Later the owner gives the voice AI to this guest without a new ask: the "not now" is over.
+      await discussions.voice(ownerId, id, { hears: me });
+      await page.clock.fastForward(20000);
+      await until(async () => await hears.textContent() === "The voice AI hears you.", "hears you after a not now");
+      check(await button.textContent() === "Done" && await said.textContent() === "", tag + "given the voice AI after a Not Now: \"The voice AI hears you.\" with Done, and the \"not now\" note goes");
+      await discussions.voice(ownerId, id, { hears: ownerUid });
+      await page.clock.fastForward(20000);
+      await until(async () => await hears.textContent() === "The voice AI hears Lee.", "back to Lee");
       await asked("asked a third time");
       await discussions.voice(ownerId, id, { hears: me });
       await page.clock.fastForward(5000);

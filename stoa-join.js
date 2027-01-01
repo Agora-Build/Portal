@@ -112,6 +112,7 @@ function beat(visit, next) {
   if (here !== visit) return;
   const moved = next.channel !== visit.entry.channel;
   if (visit.asking && !asksNow(next)) visit.notNow = next.hears !== next.me.uid;
+  if (next.hears === next.me.uid) visit.notNow = false;
   visit.asking = asksNow(next);
   visit.entry = { ...next, me: next.me.token ? next.me : visit.entry.me };
   if (next.me.token) visit.renew = false;
