@@ -354,21 +354,29 @@ async function flow(browser, viewport, index) {
       check(true, tag + "the voice AI leaving the call brings a beat at once");
       await page.evaluate((uid) => window.__rtc.publish(uid, "audio"), voice);
       await until(() => subscribed(page, voice, "audio"), "the voice AI back");
-      await page.evaluate(([uid, parts]) => { for (const part of parts) window.__rtc.message(uid, part); }, [voice, voiceParts({ object: "user.transcription", text: "Can you hear me?", turn_id: 1 })]);
-      await until(async () => await page.locator("#discussion-words li").count() === 3, "a third line");
-      const lines = await page.locator("#discussion-words li").evaluateAll((items) => items.map((item) => [item.querySelector("strong").textContent, item.lastChild.textContent]));
-      check(JSON.stringify(lines[0]) === JSON.stringify(["Lee", "Shall we start with the parser?"]) && JSON.stringify(lines[2]) === JSON.stringify(["Ada", "Can you hear me?"]), tag + "after the restart, turn 1 is a new line named for the guest it hears, and the owner's line stays (" + JSON.stringify(lines) + ")");
+      const say = (body) => page.evaluate(([uid, parts]) => { for (const part of parts) window.__rtc.message(uid, part); }, [voice, voiceParts(body)]);
+      const lines = () => page.locator("#discussion-words li").evaluateAll((items) => items.map((item) => [item.querySelector("strong").textContent, item.lastChild.textContent]));
+      await say({ object: "user.transcription", text: "Can you hear me?", turn_id: 1 });
+      await say({ object: "user.transcription", text: "And the tests?", turn_id: 2 });
+      await until(async () => (await lines()).length === 4, "four lines");
+      const restarted = await lines();
+      check(JSON.stringify(restarted[0]) === JSON.stringify(["Lee", "Shall we start with the parser?"]) && JSON.stringify(restarted.slice(2)) === JSON.stringify([["Ada", "Can you hear me?"], ["Ada", "And the tests?"]]), tag + "after the restart, turn 1 is a new line named for the guest it hears, and the owner's line stays (" + JSON.stringify(restarted) + ")");
       await button.click();
       await until(async () => await hears.textContent() === "The voice AI isn't here right now.", "nobody heard");
       check(await button.textContent() === "Ask to Talk to the Voice AI" && (await roomOf(id)).hears === null, tag + "Done: \"The voice AI isn't here right now.\", and it hears nobody");
-      // The owner takes the voice AI back. Its turns count anew even when its leave and join aren't seen.
+      // The owner takes the voice AI back. Until the old voice AI leaves, it repeats its last words: no second copy, and
+      // they keep the guest's name.
       await discussions.voice(ownerId, id, { hears: ownerUid });
       await page.clock.fastForward(20000);
       await until(async () => await hears.textContent() === "The voice AI hears Lee.", "back to Lee after Done");
-      await page.evaluate(([uid, parts]) => { for (const part of parts) window.__rtc.message(uid, part); }, [voice, voiceParts({ object: "user.transcription", text: "Back to me.", turn_id: 1 })]);
-      await until(async () => await page.locator("#discussion-words li").count() === 4, "a fourth line");
-      const after = await page.locator("#discussion-words li").evaluateAll((items) => items.map((item) => [item.querySelector("strong").textContent, item.lastChild.textContent]));
-      check(JSON.stringify(after[2]) === JSON.stringify(["Ada", "Can you hear me?"]) && JSON.stringify(after[3]) === JSON.stringify(["Lee", "Back to me."]), tag + "a new person heard counts turns anew without a leave and join: turn 1 is a new line (" + JSON.stringify(after) + ")");
+      await say({ object: "user.transcription", text: "And the tests?", turn_id: 2 });
+      await new Promise((done) => setTimeout(done, 300));
+      check(JSON.stringify(await lines()) === JSON.stringify(restarted), tag + "the old voice AI's repeated words after the hand-over add no line and keep their speaker");
+      // The new voice AI's leave and join weren't seen: its first turn, lower than the newest one, starts the new count.
+      await say({ object: "user.transcription", text: "Back to me.", turn_id: 1 });
+      await until(async () => (await lines()).length === 5, "a fifth line");
+      const after = await lines();
+      check(JSON.stringify(after.slice(0, 4)) === JSON.stringify(restarted) && JSON.stringify(after[4]) === JSON.stringify(["Lee", "Back to me."]), tag + "without a leave and join, a lower turn after the hand-over starts a new count: a new line for Lee (" + JSON.stringify(after) + ")");
       await overflowCheck(page, tag, "with the voice AI's button");
     });
 
