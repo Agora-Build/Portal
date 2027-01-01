@@ -233,22 +233,29 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
       });
     }),
     // A new lease, and a new token only when fewer than renewBelowS seconds are left on it, or when the room's epoch
-    // is past the row's last token or isn't the caller's (the answer that carried the new token may have been lost).
-    // Only a beat that renews needs the certificate, so the others go on while Console can't be reached.
+    // is past the row's last token or isn't the caller's (the answer that carried the new token may have been lost),
+    // or when the caller asks with `renew: true` (its token is about to end: the answer with a new one may have been lost).
+    // Only a beat that renews needs the certificate, so the others go on while Console can't be reached; so does one
+    // whose token is only due, without a new token. A new channel always comes with its token.
     beat: request(async (id, who, input) => {
-      const { lease, epoch } = input || {};
+      const { lease, epoch, renew: asked } = input || {};
       const state = await store.snapshot();
       liveRoom(state, id, now());
       if (!Number.isInteger(epoch) || epoch < 0) throw new AppError(422, "Send the epoch of your last entry.", { code: "bad_request" });
-      const renews = ({ room, person }, at) => person.tokenExpiresAt - at < LIMITS.renewBelowS * 1000 || person.epochSeen < room.epoch || epoch !== room.epoch;
+      const moved = ({ room, person }) => person.epochSeen < room.epoch || epoch !== room.epoch;
+      const due = ({ person }, at) => asked === true || person.tokenExpiresAt - at < LIMITS.renewBelowS * 1000;
       const looked = now(), seen = attending(state, id, who, lease, looked);
-      const certificate = renews(seen, looked) ? await certificateFor(seen.room) : null;
+      let certificate = null;
+      if (moved(seen) || due(seen, looked)) {
+        try { certificate = await certificateFor(seen.room); }
+        catch (error) { if (moved(seen) || error.details?.code !== "agora_unavailable") throw error; }
+      }
       return store.transaction((state) => {
         const at = now(), { room, person } = attending(state, id, who, lease, at);
-        person.leaseExpiresAt = at + LIMITS.leaseMs;
-        const renew = renews({ room, person }, at);
         // The room moved on since the look above: this beat fails whole, and the next one fetches.
-        if (renew && !certificate) throw unreachable();
+        if (moved({ room, person }) && !certificate) throw unreachable();
+        person.leaseExpiresAt = at + LIMITS.leaseMs;
+        const renew = certificate && (moved({ room, person }) || due({ person }, at));
         return entryFor(state, room, person, lease, renew ? issue(room, person, certificate, at) : null, at);
       });
     }),

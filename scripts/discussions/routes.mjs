@@ -46,7 +46,8 @@ export async function handleDiscussions({ path, method, versioned, read, caller,
   // owner's device. A guest is never given an ownerId; guests' requests are limited per guest token and per address.
   const who = () => {
     const guestToken = versioned ? guestHeader : cookieToken;
-    if (!guestToken && caller?.scopes.includes(SCOPE)) return { ownerId: owner() };
+    // Without a guest token, an access token is the owner's; one without stoa:rooms answers 403 insufficient_scope.
+    if (!guestToken && caller) return { ownerId: owner() };
     if (typeof guestToken !== "string" || !guestToken) throw needsGuest();
     tries("discussion-ip:" + ip, LIMITS.guestAddressPerMinute, MINUTE_MS);
     tries("discussion-guest:" + hashToken(guestToken), LIMITS.guestPerMinute, MINUTE_MS);

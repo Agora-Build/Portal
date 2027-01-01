@@ -555,7 +555,7 @@ owner's beat and leave carry the access token. The table writes the browser's pa
 | `DELETE /api/stoa/discussions/<id>/people/<uid>` | Owner | `{ epoch, link }`: the guest is out, a new epoch and a new link (`link` is null while the link is off). Owner rows can't be taken out |
 | `POST /api/stoa/discussions/<id>/end` | Owner | `{ ended: true }` |
 | `POST /api/stoa/discussions/join` `{ token, name }` | Anyone with a link | 201: an entry, with `guestToken`; the browser also gets it as a cookie. 403 `link_off` (also an unknown or old link); 410 `ended`; 409 `full`; 422 `name`; 429 `too_many_tries` |
-| `POST /api/stoa/discussions/<id>/beat` `{ lease, epoch }` | Anyone in it | The entry. 410 with `code` `ended`, `taken_out` or `lost`; with `ended`, also `reason`: `ended_by_owner`, `owner_left` or `project` |
+| `POST /api/stoa/discussions/<id>/beat` `{ lease, epoch, renew? }` | Anyone in it | The entry. 410 with `code` `ended`, `taken_out` or `lost`; with `ended`, also `reason`: `ended_by_owner`, `owner_left` or `project` |
 | `POST /api/stoa/discussions/<id>/leave` `{ lease }` | Anyone in it | 204 |
 
 Every error is `{ error, code, … }`: `error` is a sentence for people, and programs read `code`. Besides the codes in
@@ -580,7 +580,9 @@ and 240 a minute per client address. Past these, 429 `too_many_tries`.
 
 **Leases.** Entering or joining gives a 60-second lease. The page and the apps beat every 20 seconds with
 `{ lease, epoch }` from their last entry; a beat answers with the entry, with new tokens only when the epoch changed or
-the old ones end within 3 minutes. A room ends 5 minutes after its last owner lease has gone (or 5 minutes after it was
+the old ones end within 3 minutes. When its token is about to end, a client beats with `renew: true` and always gets a
+new one; the answer with the last one may have been lost. While Agora Console can't be reached, such a beat still
+renews the lease, without a token, so try again on the next beat. A room ends 5 minutes after its last owner lease has gone (or 5 minutes after it was
 made, if no owner entered) and is forgotten 48 hours after it ended.
 
 **Deployment.** The link's token is in the guests' page's path, so the page is served with

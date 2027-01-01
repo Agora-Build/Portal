@@ -72,7 +72,7 @@ function start(entry) {
   wordsList.replaceChildren();
   showPeople(visit);
   say(JOINED);
-  visit.lease = createLease({ api, base: "/api/stoa/discussions/" + entry.id, beatPath: "/beat", body: () => ({ lease: visit.entry.lease, epoch: visit.entry.epoch }),
+  visit.lease = createLease({ api, base: "/api/stoa/discussions/" + entry.id, beatPath: "/beat", body: () => ({ lease: visit.entry.lease, epoch: visit.entry.epoch, ...(visit.renew ? { renew: true } : {}) }),
     onAccess: (next) => beat(visit, next), onLost: (error) => lost(visit, error.data?.code) });
   render(visit);
   connect(visit, false);
@@ -83,6 +83,7 @@ function beat(visit, next) {
   if (here !== visit) return;
   const moved = next.channel !== visit.entry.channel;
   visit.entry = { ...next, me: next.me.token ? next.me : visit.entry.me };
+  if (next.me.token) visit.renew = false;
   showPeople(visit);
   if (moved) move(visit); else visit.rtc?.recheck();
 }
@@ -113,9 +114,9 @@ async function connect(visit, audio) {
   const ended = (message) => { if (visit.rtc === call && out(visit)) { visit.lease.leave(); say(message); again.hidden = false; refocus(again); } };
   const call = createRtcClient({
     AgoraRTC,
-    // A renewal beats at once, and a beat brings a new token when the old one ends within 3 minutes.
+    // A renewal beats at once and asks for a new token, also when the answer with the last one was lost.
     fetchCredentials: async (uid) => {
-      if (uid !== undefined) await visit.lease.beatNow({ force: true });
+      if (uid !== undefined) { visit.renew = true; await visit.lease.beatNow({ force: true }); }
       const { appId, channel, me } = visit.entry;
       return { appId, channel, uid: me.uid, token: me.token };
     },

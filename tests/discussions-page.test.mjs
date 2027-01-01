@@ -115,7 +115,10 @@ test("written words come only from the voice uids, through createWords", async (
 test("the beat uses createLease with the room's base, /beat and the lease and epoch; a new channel leaves and rejoins", async () => {
   const script = await read("stoa-join.js");
   assert.match(script, /import \{ createLease \} from "\.\/stoa\/lease\.js";/);
-  assert.match(body(script, "start"), /createLease\(\{ api, base: "\/api\/stoa\/discussions\/" \+ entry\.id, beatPath: "\/beat", body: \(\) => \(\{ lease: visit\.entry\.lease, epoch: visit\.entry\.epoch \}\),/);
+  assert.match(body(script, "start"), /createLease\(\{ api, base: "\/api\/stoa\/discussions\/" \+ entry\.id, beatPath: "\/beat", body: \(\) => \(\{ lease: visit\.entry\.lease, epoch: visit\.entry\.epoch, \.\.\.\(visit\.renew \? \{ renew: true \} : \{\}\) \}\),/);
+  // A renewal asks for a new token until a beat brings one.
+  assert.match(script, /visit\.renew = true; await visit\.lease\.beatNow\(\{ force: true \}\);/);
+  assert.match(script, /if \(next\.me\.token\) visit\.renew = false;/);
   const beat = body(script, "beat");
   assert.match(beat, /const moved = next\.channel !== visit\.entry\.channel;/);
   // A beat brings a token only when it renews one; until then the last one stays.

@@ -85,6 +85,11 @@ test("an owner makes a room under /api/v1 with stoa:rooms, and only there", asyn
   const scope = await call(app, v1(""), { bearer: credits.bearer, data: { projectId: "p1" } });
   assert.match(scope.headers.get("www-authenticate"), /error="insufficient_scope", scope="stoa:rooms"/);
   await refused(scope, 403, "insufficient_scope");
+  // An owner's beat with a token that lost the scope is told so, not sent to join as a guest.
+  const entered = await ok(await call(app, v1("/" + made.id + "/enter"), { bearer: owner.bearer }));
+  const beat = await call(app, v1("/" + made.id + "/beat"), { bearer: credits.bearer, data: { lease: entered.lease, epoch: 0 } });
+  assert.match(beat.headers.get("www-authenticate"), /error="insufficient_scope", scope="stoa:rooms"/);
+  await refused(beat, 403, "insufficient_scope");
   // No token, a token that isn't one, and an expired one: the same 401.
   const expired = await app.fake.issueAccessToken({ sub: owner.sub, scope: "stoa:rooms", exp: Math.floor(Date.now() / 1000) - 120 });
   for (const bearer of [undefined, "not-a-jwt", expired]) {

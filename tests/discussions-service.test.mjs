@@ -319,6 +319,40 @@ test("a beat that must renew answers 503 without a certificate, and no new chann
   assert.deepEqual(await row(), before);
 });
 
+test("a beat that asks to renew gets a new token, in case the answer with the last one was lost", async (t) => {
+  const { discussions, clock, open, join } = await setup(t);
+  const { id, token } = await open();
+  const { entry, guestToken } = await join(token, "Tom");
+  const guest = { guestToken };
+  clock.now += 20000;
+  assert.deepEqual((await discussions.beat(id, guest, { lease: entry.lease, epoch: 0 })).me, { uid: entry.me.uid });
+  clock.now += 20000;
+  const renewed = await discussions.beat(id, guest, { lease: entry.lease, epoch: 0, renew: true });
+  assert.equal(renewed.me.expiresAt, clock.now + 600000);
+  assert.deepEqual(privileges(renewed.me.token), [{ privileges: { 1: 600, 2: 600 }, account: String(entry.me.uid), channel: entry.channel }]);
+  // Only true asks.
+  clock.now += 20000;
+  assert.deepEqual((await discussions.beat(id, guest, { lease: entry.lease, epoch: 0, renew: "yes" })).me, { uid: entry.me.uid });
+});
+
+test("with Console down, a beat whose token is only due still extends the lease and answers without a token", async (t) => {
+  const { store, connections, clock, open, join, restart } = await setup(t);
+  const { id, token } = await open();
+  const tom = await join(token, "Tom");
+  connections.error = new AppError(503, "Agora could not be reached.", { code: "agora_unavailable" });
+  const { discussions } = restart();
+  clock.now += 20000;
+  const beaten = await discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0, renew: true });
+  assert.deepEqual(beaten.me, { uid: tom.entry.me.uid });
+  const row = (await store.snapshot()).discussions[0].people.find((person) => person.uid === tom.entry.me.uid);
+  assert.equal(row.leaseExpiresAt, clock.now + 60000);
+  assert.equal(row.tokenExpiresAt, tom.entry.me.expiresAt);
+  // Once Console answers again, the next beat that asks gets its token.
+  connections.error = null;
+  clock.now += 20000;
+  assert.equal((await discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0, renew: true })).me.expiresAt, clock.now + 600000);
+});
+
 test("a beat echoes the lease and keeps the token until fewer than 180 seconds are left", async (t) => {
   const { store, discussions, clock, open, join } = await setup(t);
   const { id, token, entry: owner } = await open();

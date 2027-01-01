@@ -723,8 +723,11 @@ ends.
 - The owner's other requests: 60 a minute.
 
 **Leases.** Entering or joining gives a 60-second lease. The page or app beats every 20 seconds. A beat answers with
-the entry again, with new tokens only when the epoch changed or the old ones end within 3 minutes. A sweep every 15
-seconds ends expired leases. It ends a room 5 minutes after its last owner lease has gone, and a room whose owner
+the entry again, with new tokens only when the epoch changed or the old ones end within 3 minutes, or when the beat
+asks with `renew: true`. A client sends that when its token is about to end, because the answer that carried the last
+one may have been lost. While Agora Console can't be reached, a beat whose token is only due still renews the lease,
+without a new token. A beat for a new channel answers 503 `agora_unavailable` instead. A sweep every 15 seconds ends
+expired leases. It ends a room 5 minutes after its last owner lease has gone, and a room whose owner
 never entered 5 minutes after it was made.
 
 #### The routes
@@ -743,7 +746,7 @@ which the Portal reads as an Auth access token.
 | `DELETE /api/stoa/discussions/<id>/people/<uid>` | Owner | `{ epoch, link }`: the guest is out, a new epoch and a new link (`link` is null while the link is off). Owner rows can't be taken out |
 | `POST /api/stoa/discussions/<id>/end` | Owner | `{ ended: true }` |
 | `POST /api/stoa/discussions/join` `{ token, name }` | Anyone with a link | 201: an entry, with `guestToken`; the browser also gets it as a cookie. 403 `link_off` (also an unknown or old link); 410 `ended`; 409 `full`; 422 `name`; 429 `too_many_tries` |
-| `POST /api/stoa/discussions/<id>/beat` `{ lease, epoch }` | Anyone in it | The entry. 410 with `code` `ended`, `taken_out` or `lost`; with `ended`, also `reason`: `ended_by_owner`, `owner_left` or `project` |
+| `POST /api/stoa/discussions/<id>/beat` `{ lease, epoch, renew? }` | Anyone in it | The entry. 410 with `code` `ended`, `taken_out` or `lost`; with `ended`, also `reason`: `ended_by_owner`, `owner_left` or `project` |
 | `POST /api/stoa/discussions/<id>/leave` `{ lease }` | Anyone in it | 204 |
 
 Once a room has ended, every request about it (enter, voices, link, people, end, beat and leave) answers 410 `ended`
