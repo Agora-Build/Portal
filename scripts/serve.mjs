@@ -77,7 +77,7 @@ const bearerRoutes = new Set(["GET /api/me", "GET /api/credits/balance", "GET /a
 // owner's routes, and the guests' join, beat and leave, which apps call under /api/v1 with X-Stoa-Guest instead.
 const bearerPatterns = [
   /^POST \/api\/integrations\/[A-Za-z0-9_-]{1,64}\/approval$/, /^POST \/api\/integrations\/[A-Za-z0-9_-]{1,64}\/revoke$/, /^GET \/api\/stations$/,
-  /^POST \/api\/stoa\/discussions$/, /^POST \/api\/stoa\/discussions\/join$/, /^POST \/api\/stoa\/discussions\/[0-9a-f-]{36}\/(enter|voices|end|beat|leave)$/,
+  /^POST \/api\/stoa\/discussions$/, /^POST \/api\/stoa\/discussions\/join$/, /^POST \/api\/stoa\/discussions\/[0-9a-f-]{36}\/(enter|voice|end|beat|leave)$/,
   /^PUT \/api\/stoa\/discussions\/[0-9a-f-]{36}\/link$/, /^DELETE \/api\/stoa\/discussions\/[0-9a-f-]{36}\/people\/[0-9]{1,10}$/
 ];
 const isBearerRoute = (route) => bearerRoutes.has(route) || bearerPatterns.some((pattern) => pattern.test(route));

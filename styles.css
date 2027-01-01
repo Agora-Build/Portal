@@ -625,6 +625,7 @@ dialog h2 { font-size: 30px; line-height: 1.25; font-weight: 500; letter-spacing
 .discussion-form { display: grid; gap: 7px; max-width: 480px; margin-bottom: 18px; }
 .discussion-form label { font-size: 13px; font-weight: 500; }
 .discussion-form-row { display: flex; gap: 8px; }
+.discussion-hint { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
 .discussion-form input { flex: 1; min-width: 0; padding: 11px 12px; border: 1px solid #cdd3bd; border-radius: 3px; font: inherit; font-size: 14px; color: var(--ink); background: #fdfef7; }
 .discussion-form input:focus { outline: 2px solid #8c9e74; outline-offset: 1px; }
 .discussion-apps { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }

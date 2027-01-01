@@ -1,5 +1,5 @@
 // The guests' page of a discussion room (docs/design.md §3.17). A guest types a name and joins through the link in this
-// page's address. The page keeps the lease, hears the people and their voice AIs, shows the owner's shared screen and
+// page's address. The page keeps the lease, hears the people and the room's voice AI, shows the owner's shared screen and
 // the voice AI's written words, and has a microphone that starts off. All text is set as text, never as HTML.
 import { api, el } from "./script.js";
 import { createRtcClient } from "./world/rtc-client.js";
@@ -11,6 +11,9 @@ import { createAssembler, createWords } from "./stoa/transcript.js";
 const GET_ASTATION_URL = "";
 const ownerTitle = (owner) => "Join " + owner + "'s discussion";
 const noScreen = (owner) => owner + " isn't sharing a screen or camera.";
+// The voice AI doesn't hear guests, and the page says so before and after they join.
+const HEARS_OWNER = "The voice AI hears only the owner of this discussion.";
+const hearsOnly = (owner) => "The voice AI hears only " + owner + ".";
 const MIC_ON = "Microphone on";
 const MIC_OFF = "Microphone off";
 const TALKING = "talking";
@@ -39,6 +42,7 @@ const apps = $("#discussion-apps"), room = $("#discussion-room"), screens = $("#
 const mic = $("#discussion-mic"), resume = $("#discussion-resume"), leave = $("#discussion-leave"), peopleList = $("#discussion-people"), wordsList = $("#discussion-words");
 const token = location.pathname.slice("/stoa/j/".length);
 $("#discussion-astation").href = "astation://stoa/j/" + token;
+$("#discussion-hears").textContent = HEARS_OWNER;
 if (GET_ASTATION_URL) Object.assign($("#discussion-get"), { href: GET_ASTATION_URL, hidden: false });
 
 // The visit the page is in (its last entry, its lease and its call), or null. The SDK is loaded once.
@@ -63,9 +67,10 @@ async function join() {
 
 function start(entry) {
   const visit = { entry, lease: null, rtc: null, asked: new Set(), talking: new Set(), assembler: createAssembler() };
-  visit.words = createWords({ nameOf: (voice) => visit.entry.people.find((person) => person.voice === voice)?.name ?? null });
+  visit.words = createWords({ nameOf: () => visit.entry.owner });
   here = visit;
   title.textContent = ownerTitle(entry.owner);
+  $("#discussion-words-note").textContent = hearsOnly(entry.owner);
   form.hidden = apps.hidden = again.hidden = true;
   room.hidden = false;
   shown.clear();
@@ -134,19 +139,20 @@ async function connect(visit, audio) {
   else if (visit.rtc === call) refocus(mic);
 }
 
-// Audio only from the people in the room and their voice AIs; video only from an owner, whose video is the shared
+// Audio only from the people in the room and its voice AI; video only from an owner, whose video is the shared
 // screen. Nothing else is subscribed to, so nothing else costs or shows.
 function allows(visit, uid, media) {
-  const { people } = visit.entry;
-  const person = people.find((row) => row.uid === uid), voice = people.some((row) => row.voice === uid);
+  const { people, voice } = visit.entry;
+  const person = people.find((row) => row.uid === uid), ai = uid === voice;
   // Somebody published before a beat named them: one beat at once, and its answer asks again.
-  if (!person && !voice && !visit.asked.has(uid)) { visit.asked.add(uid); visit.lease.beatNow(); }
-  return media === "video" ? person?.role === "owner" : Boolean(person || voice);
+  if (!person && !ai && !visit.asked.has(uid)) { visit.asked.add(uid); visit.lease.beatNow(); }
+  return media === "video" ? person?.role === "owner" : Boolean(person || ai);
 }
 
-// Written words come only from the voice uids, as Agora's voice AI sends them over the data stream.
+// Written words come only from the voice uid, as Agora's voice AI sends them over the data stream. It hears only the
+// owner, so the words it heard are the owner's.
 function heard(visit, uid, payload) {
-  if (here !== visit || !visit.entry.people.some((row) => row.voice === uid)) return;
+  if (here !== visit || uid !== visit.entry.voice) return;
   const message = visit.assembler.push(uid, typeof payload === "string" ? payload : new TextDecoder().decode(payload));
   if (message) showWords(visit.words.apply(uid, message, visit.entry.channel));
 }

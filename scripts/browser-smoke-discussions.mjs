@@ -193,8 +193,9 @@ async function flow(browser, viewport, index) {
   let link = tokenOf(made.link);
   const owner = await discussions.enter(ownerId, id);
   const tom = await discussions.join({ token: link, name: "Tom" });
-  const ownerUid = owner.me.uid, ownerVoice = owner.people.find((row) => row.uid === ownerUid).voice;
-  const tomUid = tom.entry.me.uid, tomVoice = tom.entry.people.find((row) => row.uid === tomUid).voice;
+  const ownerUid = owner.me.uid, voice = owner.voice, tomUid = tom.entry.me.uid;
+  // A uid that is neither a person's nor the room's voice uid.
+  const stranger = [1, 2, 3, 4].find((uid) => ![voice, ownerUid, tomUid].includes(uid));
   const stops = [keep(id, { ownerId }, owner), keep(id, { guestToken: tom.guestToken }, tom.entry)];
   const context = await newContext(browser, viewport, "10.0.0." + (index + 1));
   const page = await context.newPage();
@@ -219,6 +220,8 @@ async function flow(browser, viewport, index) {
       await page.keyboard.press("Enter");
       await page.locator("#discussion-room").waitFor({ state: "visible", timeout: 5000 });
       check(await page.locator("h1").textContent() === "Join Lee's discussion", tag + "the title names the owner");
+      const hears = page.locator("#discussion-words-note");
+      check(await hears.isVisible() && await hears.textContent() === "The voice AI hears only Lee.", tag + "under the words' heading it says \"The voice AI hears only Lee.\"");
       check(await page.locator("#discussion-form").isHidden() && await page.locator("#discussion-apps").isHidden(), tag + "the form and the app links go once joined");
       await page.locator("#discussion-mic[aria-disabled=\"false\"]").waitFor({ timeout: 5000 });
       const ada = (await roomOf(id)).people.find((row) => row.name === "Ada");
@@ -237,11 +240,12 @@ async function flow(browser, viewport, index) {
     await step(tag + "what is subscribed", async () => {
       const note = page.locator("#discussion-screen-note");
       check(await note.isVisible() && await note.textContent() === "Lee isn't sharing a screen or camera.", tag + "before the owner shares, the screen area says \"Lee isn't sharing a screen or camera.\"");
-      await page.evaluate(([ownerUid, tomUid, ownerVoice]) => { for (const [uid, media] of [[ownerUid, "video"], [ownerUid, "audio"], [tomUid, "video"], [tomUid, "audio"], [ownerVoice, "audio"]]) window.__rtc.publish(uid, media); }, [ownerUid, tomUid, ownerVoice]);
-      await until(async () => await subscribed(page, ownerUid, "video") && await subscribed(page, ownerVoice, "audio"), "the subscriptions");
+      await page.evaluate(([ownerUid, tomUid, voice, stranger]) => { for (const [uid, media] of [[ownerUid, "video"], [ownerUid, "audio"], [tomUid, "video"], [tomUid, "audio"], [voice, "audio"], [stranger, "audio"]]) window.__rtc.publish(uid, media); }, [ownerUid, tomUid, voice, stranger]);
+      await until(async () => await subscribed(page, ownerUid, "video") && await subscribed(page, voice, "audio"), "the subscriptions");
       check(await subscribed(page, ownerUid, "video"), tag + "the owner's video (the shared screen) is subscribed");
       check(!await subscribed(page, tomUid, "video"), tag + "a guest's video is not subscribed");
-      check(await subscribed(page, ownerUid, "audio") && await subscribed(page, tomUid, "audio") && await subscribed(page, ownerVoice, "audio"), tag + "audio from the owner, the guest and the owner's voice AI is subscribed");
+      check(await subscribed(page, ownerUid, "audio") && await subscribed(page, tomUid, "audio") && await subscribed(page, voice, "audio"), tag + "audio from the owner, the guest and the room's voice AI is subscribed");
+      check(!await subscribed(page, stranger, "audio"), tag + "audio from any other uid is not subscribed");
       await page.locator("#discussion-screens").waitFor({ state: "visible", timeout: 3000 });
       check(await page.locator("#discussion-screens .discussion-screen .stub-video").count() === 1 && (await record(page)).plays.some(([uid, kind, fit]) => uid === ownerUid && kind === "video" && fit === "contain"), tag + "the owner's screen plays in the page, fitted whole");
       check(await note.isHidden(), tag + "and the note goes");
@@ -274,14 +278,15 @@ async function flow(browser, viewport, index) {
 
     await step(tag + "written words", async () => {
       const send = (uid, body) => page.evaluate(([uid, parts]) => { for (const part of parts) window.__rtc.message(uid, part); }, [uid, voiceParts(body)]);
-      await send(ownerVoice, { object: "user.transcription", text: "Shall we start", turn_id: 1 });
-      await send(ownerVoice, { object: "user.transcription", text: "Shall we start with the parser?", turn_id: 1 });
-      await send(tomVoice, { object: "user.transcription", text: "[Tom is thinking]", turn_id: 1 });
-      await send(tomUid, { object: "user.transcription", text: "Not from a voice uid", turn_id: 2 });
-      await send(ownerVoice, { object: "assistant.transcription", text: "Sure, the parser first.", turn_id: 1 });
+      await send(voice, { object: "user.transcription", text: "Shall we start", turn_id: 1 });
+      await send(voice, { object: "user.transcription", text: "Shall we start with the parser?", turn_id: 1 });
+      await send(voice, { object: "user.transcription", text: "[Lee is thinking]", turn_id: 2 });
+      await send(tomUid, { object: "user.transcription", text: "Not from the voice uid", turn_id: 3 });
+      await send(ownerUid, { object: "assistant.transcription", text: "Nor this", turn_id: 3 });
+      await send(voice, { object: "assistant.transcription", text: "Sure, the parser first.", turn_id: 1 });
       await until(async () => await page.locator("#discussion-words li").count() === 2, "two lines");
       const lines = await page.locator("#discussion-words li").evaluateAll((items) => items.map((item) => [item.querySelector("strong").textContent, item.lastChild.textContent]));
-      check(JSON.stringify(lines) === JSON.stringify([["Lee", "Shall we start with the parser?"], ["Voice AI", "Sure, the parser first."]]), tag + "a line shows with its speaker and replaces its turn's words; a \"[\" line and words from a non-voice uid don't show (" + JSON.stringify(lines) + ")");
+      check(JSON.stringify(lines) === JSON.stringify([["Lee", "Shall we start with the parser?"], ["Voice AI", "Sure, the parser first."]]), tag + "a line shows with its speaker and replaces its turn's words; a \"[\" line and words from any other uid don't show (" + JSON.stringify(lines) + ")");
       await overflowCheck(page, tag, "with the screen and the words");
       if (screenshotDir) await page.screenshot({ path: resolve(screenshotDir, "discussion-" + viewport.name.replace(" ", "-") + ".png"), fullPage: true });
     });

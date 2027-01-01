@@ -102,24 +102,27 @@ test("an owner makes a room under /api/v1 with stoa:rooms, and only there", asyn
   // Without the version, the owner's routes don't exist, with a token or without one.
   assert.equal((await call(app, browser(""), { bearer: owner.bearer, data: { projectId: "p1" } })).status, 404);
   assert.equal((await call(app, browser(""), { data: { projectId: "p1" } })).status, 404);
-  for (const [method, path] of [["POST", "/enter"], ["POST", "/voices"], ["PUT", "/link"], ["DELETE", "/people/12"], ["POST", "/end"]]) {
+  for (const [method, path] of [["POST", "/enter"], ["POST", "/voice"], ["PUT", "/link"], ["DELETE", "/people/12"], ["POST", "/end"]]) {
     assert.equal((await call(app, browser("/" + made.id + path), { method, ...(method === "DELETE" ? {} : { data: {} }) })).status, 404, method + " " + path);
     assert.equal((await call(app, browser("/" + made.id + path), { method, bearer: owner.bearer, ...(method === "DELETE" ? {} : { data: {} }) })).status, 404, method + " " + path + " with a token");
   }
+  // The route that signed a voice per person is gone.
+  assert.equal((await call(app, v1("/" + made.id + "/voices"), { bearer: owner.bearer, data: { people: [] } })).status, 404);
   // Other methods and paths under the rooms are not routes.
   for (const [method, path] of [["GET", ""], ["GET", "/" + made.id + "/beat"], ["POST", "/" + made.id + "/link"], ["POST", "/" + made.id + "/other"]]) assert.equal((await call(app, v1(path), { method, bearer: owner.bearer })).status, 404, method + " " + path);
 });
 
-test("the owner's enter, voices, link, take out, beat and end answer under /api/v1", async (t) => {
+test("the owner's enter, voice, link, take out, beat and end answer under /api/v1", async (t) => {
   const app = await start(t);
   const { owner, id, token, entry } = await openRoom(app);
   assert.equal(entry.linkOn, true);
   assert.equal(entry.channel, channelFor(secret, id, 0));
   assert.deepEqual(decodeToken(entry.me.token).services.map(({ details }) => details.account), [String(entry.me.uid)]);
   const tom = await ok(await call(app, v1("/join"), { data: { token, name: "Tom" } }), 201);
-  const voices = await ok(await call(app, v1("/" + id + "/voices"), { bearer: owner.bearer, data: { people: [entry.me.uid, tom.me.uid] } }));
-  assert.deepEqual(Object.keys(voices), ["epoch", "appId", "channel", "voices"]);
-  assert.deepEqual(voices.voices.map(({ hears }) => hears), [entry.me.uid, tom.me.uid]);
+  const answer = await ok(await call(app, v1("/" + id + "/voice"), { bearer: owner.bearer, data: { hears: entry.me.uid } }));
+  assert.deepEqual(Object.keys(answer), ["epoch", "appId", "channel", "voice"]);
+  assert.deepEqual([answer.voice.uid, answer.voice.hears], [entry.voice, entry.me.uid]);
+  await refused(await call(app, v1("/" + id + "/voice"), { bearer: owner.bearer, data: { hears: tom.me.uid } }), 422, "bad_request");
   assert.deepEqual(await ok(await call(app, v1("/" + id + "/link"), { method: "PUT", bearer: owner.bearer, data: { on: false } })), { link: null, linkOn: false });
   const on = await ok(await call(app, v1("/" + id + "/link"), { method: "PUT", bearer: owner.bearer, data: { on: true } }));
   assert.match(on.link, /\/stoa\/j\/[A-Za-z0-9_-]{32}$/);
@@ -228,9 +231,10 @@ test("a guest's beats and leaves are limited to 30 a minute per guest token and 
 test("the owner's requests are limited to 60 a minute per account", async (t) => {
   const app = await start(t);
   // Making the room and entering it were the first two.
-  const { owner, id } = await openRoom(app);
-  for (let n = 2; n < 60; n++) await ok(await call(app, v1("/" + id + "/voices"), { bearer: owner.bearer, data: { people: [] } }));
-  await refused(await call(app, v1("/" + id + "/voices"), { bearer: owner.bearer, data: { people: [] } }), 429, "too_many_tries");
+  const { owner, id, entry } = await openRoom(app);
+  const ask = () => call(app, v1("/" + id + "/voice"), { bearer: owner.bearer, data: { hears: entry.me.uid } });
+  for (let n = 2; n < 60; n++) await ok(await ask());
+  await refused(await ask(), 429, "too_many_tries");
   // Another account has its own minute.
   const other = await tokenFor(app);
   assert.equal((await call(app, v1(""), { bearer: other.bearer, data: { projectId: "p1" } })).status, 201);

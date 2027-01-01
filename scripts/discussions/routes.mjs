@@ -5,7 +5,7 @@ import { AppError } from "../store.mjs";
 import { LIMITS, hashToken } from "./model.mjs";
 
 const SCOPE = "stoa:rooms";
-const ROOM = /^\/api\/stoa\/discussions\/([0-9a-f-]{36})\/(enter|voices|end|beat|leave|link|people\/([0-9]{1,10}))$/;
+const ROOM = /^\/api\/stoa\/discussions\/([0-9a-f-]{36})\/(enter|voice|end|beat|leave|link|people\/([0-9]{1,10}))$/;
 const MINUTE_MS = 60000;
 const COOKIE_MAX_AGE_S = 43200;
 
@@ -71,7 +71,7 @@ export async function handleDiscussions({ path, method, versioned, read, caller,
   if (route === "POST leave") { await discussions.leave(id, who(), await read()); return { status: 204 }; }
   if (!versioned) return null;
   if (route === "POST enter") return { status: 200, body: await discussions.enter(owner(), id) };
-  if (route === "POST voices") return { status: 200, body: await discussions.voices(owner(), id, await read()) };
+  if (route === "POST voice") return { status: 200, body: await discussions.voice(owner(), id, await read()) };
   if (route === "PUT link") return { status: 200, body: await discussions.setLink(owner(), id, await read()) };
   if (route === "POST end") return { status: 200, body: await discussions.end(owner(), id) };
   // The service compares uids as numbers; one above 2147483647 is in no room, so it answers 404 not_found.

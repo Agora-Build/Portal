@@ -261,7 +261,7 @@ the browser:
 | `POST /stations/reports`, `GET /stations/changes` | not accepted | `station.report`, from a Station's `s-` client (`sub` is the Station's owner, or for the built-in Station the `s-` client itself) |
 | Billing account, checkout and manage | account | not accepted |
 | Stoa spaces (create, own, admin), profile, radar, signaling | account (spaces) or guest | not accepted |
-| `POST /stoa/discussions`; `POST /stoa/discussions/<id>/enter`, `/voices`, `/end`; `PUT /stoa/discussions/<id>/link`; `DELETE /stoa/discussions/<id>/people/<uid>` | not accepted | `stoa:rooms` ([Discussion rooms](#discussion-rooms)) |
+| `POST /stoa/discussions`; `POST /stoa/discussions/<id>/enter`, `/voice`, `/end`; `PUT /stoa/discussions/<id>/link`; `DELETE /stoa/discussions/<id>/people/<uid>` | not accepted | `stoa:rooms` ([Discussion rooms](#discussion-rooms)) |
 | `POST /stoa/discussions/join`, `/stoa/discussions/<id>/beat`, `/leave` | anyone with the link; the guest cookie | a guest sends `X-Stoa-Guest` and no token (a join neither); an owner's beat and leave: `stoa:rooms` ([Discussion rooms](#discussion-rooms)) |
 
 Bearer errors:
@@ -539,6 +539,9 @@ connection; the Portal keeps the room, its link, who is in it and their Agora to
 certificate only in this process's memory while the room lives. Astation calls the owner's routes with the one
 sign-in's access token; guests join on the page at `/stoa/j/<token>` or in Astation.
 
+A room has one voice AI, which joins with the room's voice uid (`voice` in every entry). By default it hears only the
+owner: the owner device named in `hears`. The other people hear it and see its words, but it doesn't hear them.
+
 The owner's routes exist only under `/api/v1` and need `stoa:rooms`. A guest's join, beat and leave are at
 `/api/stoa/discussions/…` for the browser, with the room-only guest cookie (`__Host-stoa_guest`, or `stoa_guest` over
 http), and at `/api/v1/stoa/discussions/…` for apps, with the header `X-Stoa-Guest: <guestToken>` from the join's
@@ -550,7 +553,7 @@ owner's beat and leave carry the access token. The table writes the browser's pa
 | --- | --- | --- |
 | `POST /api/stoa/discussions` `{ projectId }` | Owner | 201 `{ id, link, linkOn: true }`. 409 `room_open` with `{ id }`; 429 `daily_limit`; 404 `no_project`; 409 `connect_agora` when Agora Console isn't connected or must be connected again; 409 `no_certificate`; 503 `agora_unavailable` when Agora Console can't be reached |
 | `POST /api/stoa/discussions/<id>/enter` | Owner | An entry (design §3.17); each of the owner's devices that enters is its own owner row |
-| `POST /api/stoa/discussions/<id>/voices` `{ people: [uid, …] }` | Owner | `{ epoch, appId, channel, voices: [{ uid, hears, name, token, expiresAt }] }`: for each named person now in the room, their voice uid's token |
+| `POST /api/stoa/discussions/<id>/voice` `{ hears: uid }` | Owner | `{ epoch, appId, channel, voice: { uid, hears, token, expiresAt } }`: a new token for the room's voice uid, for a voice AI that hears `hears`. `hears` is one of the owner's own rows whose lease runs, else 422 `bad_request` |
 | `PUT /api/stoa/discussions/<id>/link` `{ on }` | Owner | `{ link, linkOn }`; `link` is null when off |
 | `DELETE /api/stoa/discussions/<id>/people/<uid>` | Owner | `{ epoch, link }`: the guest is out, a new epoch and a new link (`link` is null while the link is off). Owner rows can't be taken out |
 | `POST /api/stoa/discussions/<id>/end` | Owner | `{ ended: true }` |
@@ -567,7 +570,7 @@ the table:
 - a guest's beat or leave without the cookie or the header answers 401 `guest`;
 - another account's room answers 404 `not_found`, and invalid input 422 `bad_request`;
 - taking out one of the owner's own rows answers 403 `owner`;
-- once a room has ended, every request about it (enter, voices, link, people, end, beat and leave) answers 410 `ended`
+- once a room has ended, every request about it (enter, voice, link, people, end, beat and leave) answers 410 `ended`
   with its `reason`.
 
 An entry, the guest cookie and the guests' page are described in design §3.17.

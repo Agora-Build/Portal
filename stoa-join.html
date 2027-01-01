@@ -26,6 +26,7 @@
         <form class="discussion-form" id="discussion-form">
           <label for="discussion-name">Your name</label>
           <div class="discussion-form-row"><input id="discussion-name" name="name" required autocomplete="name"><button class="button" type="submit">Join</button></div>
+          <p class="discussion-hint" id="discussion-hears"></p>
         </form>
         <p class="discussion-apps" id="discussion-apps"><a class="button button-secondary button-small" id="discussion-astation">Open in Astation</a><a class="button button-secondary button-small" id="discussion-get" hidden>Get Astation</a></p>
         <div class="discussion-room" id="discussion-room" hidden>
@@ -35,6 +36,7 @@
             <h2 class="discussion-heading" id="discussion-people-title">Here now</h2>
             <ul class="discussion-people" id="discussion-people" aria-labelledby="discussion-people-title"></ul>
             <h2 class="discussion-heading" id="discussion-words-title">What is said</h2>
+            <p class="discussion-hint" id="discussion-words-note"></p>
             <ol class="discussion-words" id="discussion-words" role="log" aria-labelledby="discussion-words-title"></ol>
           </div>
         </div>

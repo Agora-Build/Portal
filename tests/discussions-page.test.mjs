@@ -36,6 +36,16 @@ test("the page has the name form, a polite status, the controls, and lists with 
   }
 });
 
+test("the page says the voice AI hears only the owner, before joining and in the room", async () => {
+  const [html, script] = await Promise.all([read("stoa-join.html"), read("stoa-join.js")]);
+  assert.match(html.match(/<form class="discussion-form" id="discussion-form">[\s\S]*?<\/form>/)[0], /<p class="discussion-hint" id="discussion-hears"><\/p>/);
+  assert.match(html, /id="discussion-words-title">What is said<\/h2>\s*<p class="discussion-hint" id="discussion-words-note"><\/p>/);
+  assert.ok(script.includes('const HEARS_OWNER = "The voice AI hears only the owner of this discussion.";'));
+  assert.ok(script.includes('const hearsOnly = (owner) => "The voice AI hears only " + owner + ".";'));
+  assert.match(script, /\$\("#discussion-hears"\)\.textContent = HEARS_OWNER;/);
+  assert.match(body(script, "start"), /\$\("#discussion-words-note"\)\.textContent = hearsOnly\(entry\.owner\);/);
+});
+
 test("the page has the Portal's header and footer, and what script.js needs", async () => {
   const [page, stoa] = await Promise.all([read("stoa-join.html"), read("stoa.html")]);
   const actions = stoa.match(/<div class="header-actions">.*?<\/div>/)[0];
@@ -75,12 +85,12 @@ test("the script has the page's copy as constants and sets text only", async () 
   assert.match(body(script, "join"), /say\(STATUS\[error\.data\?\.code\] \|\| \(error\.status \? error\.message : UNREACHABLE\)\);/);
 });
 
-test("the subscribe filter takes audio from the people and their voice uids, and video only from owners", async () => {
+test("the subscribe filter takes audio from the people and the room's voice uid, and video only from owners", async () => {
   const allows = body(await read("stoa-join.js"), "allows");
-  assert.match(allows, /const person = people\.find\(\(row\) => row\.uid === uid\), voice = people\.some\(\(row\) => row\.voice === uid\);/);
-  assert.match(allows, /return media === "video" \? person\?\.role === "owner" : Boolean\(person \|\| voice\);/);
+  assert.match(allows, /const \{ people, voice \} = visit\.entry;\s*const person = people\.find\(\(row\) => row\.uid === uid\), ai = uid === voice;/);
+  assert.match(allows, /return media === "video" \? person\?\.role === "owner" : Boolean\(person \|\| ai\);/);
   // A publisher the roster doesn't name yet gets one beat at once; the answer's roster is checked again.
-  assert.match(allows, /if \(!person && !voice && !visit\.asked\.has\(uid\)\) \{ visit\.asked\.add\(uid\); visit\.lease\.beatNow\(\); \}/);
+  assert.match(allows, /if \(!person && !ai && !visit\.asked\.has\(uid\)\) \{ visit\.asked\.add\(uid\); visit\.lease\.beatNow\(\); \}/);
   assert.match(body(await read("stoa-join.js"), "beat"), /if \(moved\) move\(visit\); else visit\.rtc\?\.recheck\(\);/);
 });
 
@@ -100,13 +110,13 @@ test("a first join of the call that fails ends the visit as a call that ended do
   assert.match(connect, /if \(!await call\.join\(\{ audio \}\)\) ended\(STATUS\.lost\);\n\s*else if \(visit\.rtc === call\) refocus\(mic\);/);
 });
 
-test("written words come only from the voice uids, through createWords", async () => {
+test("written words come only from the room's voice uid, through createWords", async () => {
   const script = await read("stoa-join.js");
   assert.match(script, /import \{ createAssembler, createWords \} from "\.\/stoa\/transcript\.js";/);
   const heard = body(script, "heard");
-  assert.match(heard, /if \(here !== visit \|\| !visit\.entry\.people\.some\(\(row\) => row\.voice === uid\)\) return;/);
+  assert.match(heard, /if \(here !== visit \|\| uid !== visit\.entry\.voice\) return;/);
   assert.match(heard, /if \(message\) showWords\(visit\.words\.apply\(uid, message, visit\.entry\.channel\)\);/);
-  assert.match(body(script, "start"), /createWords\(\{ nameOf: \(voice\) => visit\.entry\.people\.find\(\(person\) => person\.voice === voice\)\?\.name \?\? null \}\)/);
+  assert.match(body(script, "start"), /createWords\(\{ nameOf: \(\) => visit\.entry\.owner \}\)/);
   // A line is text: the speaker and the words, each set with textContent.
   assert.match(body(script, "showWords"), /el\("li", \{\}, \[el\("strong", \{ text: line\.speaker \}\), el\("span"\)\]\)/);
   assert.match(body(script, "showWords"), /item\.lastChild\.textContent = line\.text;/);

@@ -67,7 +67,9 @@ test("making a room answers its link and keeps neither the certificate nor the l
   const stored = JSON.stringify(state);
   assert.equal(stored.includes(certificate), false);
   assert.equal(stored.includes(linkToken(made.link)), false);
-  assert.deepEqual(state.discussions, [{ id: made.id, ownerId, projectId: "p1", appId, epoch: 0, linkHash: hashToken(linkToken(made.link)), createdAt: 1800000000000, endedAt: null, endReason: null, removed: [], people: [] }]);
+  const [{ voice }] = state.discussions;
+  assert.ok(Number.isInteger(voice) && voice >= 1 && voice <= 2147483647);
+  assert.deepEqual(state.discussions, [{ id: made.id, ownerId, projectId: "p1", appId, epoch: 0, voice, linkHash: hashToken(linkToken(made.link)), createdAt: 1800000000000, endedAt: null, endReason: null, removed: [], people: [] }]);
   await assert.rejects(discussions.create(ownerId, { projectId: "p1" }), failure(409, "room_open", { id: made.id }));
   assert.equal(connections.calls, 1);
   // Another account may have its own room at the same time.
@@ -124,7 +126,7 @@ test("Console answers become codes, and a failed make keeps nothing", async (t) 
 test("the owner enters with an owner token, and the certificate is fetched once for the room", async (t) => {
   const { discussions, connections, open, join } = await setup(t);
   const { id, token, entry } = await open();
-  assert.deepEqual(Object.keys(entry), ["id", "lease", "epoch", "appId", "channel", "voiceAI", "linkOn", "owner", "endsAt", "me", "people"]);
+  assert.deepEqual(Object.keys(entry), ["id", "lease", "epoch", "appId", "channel", "voice", "voiceAI", "linkOn", "owner", "endsAt", "me", "people"]);
   assert.equal(entry.id, id);
   assert.match(entry.lease, /^[A-Za-z0-9_-]{43}$/);
   assert.deepEqual([entry.epoch, entry.appId, entry.channel, entry.voiceAI, entry.linkOn, entry.owner, entry.endsAt], [0, appId, channelFor(secret, id, 0), true, true, "Lee", null]);
@@ -133,8 +135,8 @@ test("the owner enters with an owner token, and the certificate is fetched once 
   assert.deepEqual(privileges(entry.me.token), [{ privileges: { 1: 1800, 2: 1800, 3: 1800 }, account: String(entry.me.uid), channel: entry.channel }]);
   assert.equal(entry.people.length, 1);
   const [me] = entry.people;
-  assert.deepEqual(me, { uid: entry.me.uid, name: "Lee", role: "owner", voice: me.voice });
-  assert.ok(Number.isInteger(me.voice) && me.voice !== me.uid);
+  assert.deepEqual(me, { uid: entry.me.uid, name: "Lee", role: "owner" });
+  assert.ok(Number.isInteger(entry.voice) && entry.voice >= 1 && entry.voice <= 2147483647 && entry.voice !== me.uid);
   for (const name of ["Tom", "Ann", "Bo"]) await join(token, name);
   assert.equal(connections.calls, 1);
   await assert.rejects(discussions.enter(otherId, id), failure(404, "not_found"));
@@ -171,28 +173,35 @@ test("a guest joins through the link with a guest token for their own uid", asyn
   const { id, token, entry: owner } = await open();
   const { entry, guestToken } = await join(token, "  Tom\u200B ");
   assert.match(guestToken, /^[A-Za-z0-9_-]{43}$/);
-  assert.deepEqual(Object.keys(entry), ["id", "lease", "epoch", "appId", "channel", "voiceAI", "owner", "endsAt", "me", "people"]);
+  assert.deepEqual(Object.keys(entry), ["id", "lease", "epoch", "appId", "channel", "voice", "voiceAI", "owner", "endsAt", "me", "people"]);
   assert.deepEqual([entry.id, entry.channel, entry.voiceAI, entry.owner, entry.endsAt], [id, owner.channel, true, "Lee", null]);
   assert.equal(entry.me.expiresAt, 1800000000000 + 600000);
   assert.deepEqual(privileges(entry.me.token), [{ privileges: { 1: 600, 2: 600 }, account: String(entry.me.uid), channel: owner.channel }]);
   assert.deepEqual(entry.people.map(({ name, role }) => [name, role]), [["Lee", "owner"], ["Tom", "guest"]]);
-  const uids = [entry.me.uid, ...entry.people.flatMap((person) => [person.uid, person.voice])];
+  assert.equal(entry.voice, owner.voice);
+  assert.deepEqual(entry.people.map((person) => Object.keys(person)), [["uid", "name", "role"], ["uid", "name", "role"]]);
+  const uids = [entry.voice, ...entry.people.map((person) => person.uid)];
   assert.equal(entry.people[1].uid, entry.me.uid);
-  assert.equal(new Set(uids).size, 4);
+  assert.equal(new Set(uids).size, 3);
   for (const uid of uids) assert.ok(Number.isInteger(uid) && uid >= 1 && uid <= 2147483647);
   const stored = JSON.stringify(await store.snapshot());
   for (const secretValue of [guestToken, entry.lease, owner.lease]) assert.equal(stored.includes(secretValue), false);
   assert.equal((await store.snapshot()).discussions[0].people[1].guestHash, hashToken(guestToken));
 });
 
-test("uids come from the given random source, unique across people and voices", async (t) => {
-  const draws = [5, 5, 6, 5, 6, 7];
-  let next = 8;
-  const { open, join } = await setup(t, { random: (min, max) => { assert.deepEqual([min, max], [1, 2147483648]); return draws.shift() ?? next++; } });
-  const { token, entry } = await open();
-  assert.deepEqual([entry.me.uid, entry.people[0].voice], [5, 6]);
-  const guest = await join(token, "Tom");
-  assert.deepEqual([guest.entry.me.uid, guest.entry.people[1].voice], [7, 8]);
+test("uids come from the given random source, and no person gets the room's voice uid", async (t) => {
+  // The room's voice uid is drawn first. Later seats draw it again, and 0, before they get a new one.
+  let next = 6;
+  const draws = [5, 5];
+  const { discussions, open, join } = await setup(t, { random: (min, max) => { assert.deepEqual([min, max], [1, 2147483648]); return draws.shift() ?? next++; } });
+  const { id, token, entry } = await open();
+  assert.deepEqual([entry.voice, entry.me.uid], [5, 6]);
+  const seats = [entry];
+  for (let n = 1; n <= 7; n++) { draws.push(5, 6); seats.push((await join(token, "Guest " + n)).entry); }
+  draws.push(0, 5);
+  seats.push(await discussions.enter(ownerId, id));
+  assert.deepEqual(seats.map((seat) => seat.me.uid), [6, 7, 8, 9, 10, 11, 12, 13, 14]);
+  assert.ok(seats.every((seat) => seat.voice === 5));
 });
 
 test("two guests named alike at the same moment are \"Tom\" and \"Tom 2\"", async (t) => {
@@ -440,42 +449,50 @@ const voiceToken = (token, uid, channel) => assert.deepEqual(decodeToken(token).
   { service_type: 2, privileges: { 1: 1800 }, details: { kind: "rtm", user_id: String(uid) } },
 ]);
 
-test("voices answer, for each named person now in the room, a token for their voice uid", async (t) => {
-  const { discussions, clock, open, join } = await setup(t);
+test("voice answers a token for the room's voice uid, hearing one of the owner's own devices", async (t) => {
+  const { store, discussions, clock, open, join } = await setup(t);
   const { id, token, entry } = await open();
-  const tom = await join(token, "Tom"), ann = await join(token, "Ann"), bo = await join(token, "Bo");
-  await discussions.leave(id, { guestToken: ann.guestToken }, { lease: ann.entry.lease });
-  // Bo's lease runs out; the owner's and Tom's go on.
-  clock.now += 59000;
-  await discussions.beat(id, { ownerId }, { lease: entry.lease, epoch: 0 });
-  await discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 });
-  clock.now += 2000;
-  const [lee, tomRow] = tom.entry.people;
-  const answer = await discussions.voices(ownerId, id, { people: [tomRow.uid, lee.uid, ann.entry.me.uid, bo.entry.me.uid, tomRow.voice, 12345] });
-  assert.deepEqual(Object.keys(answer), ["epoch", "appId", "channel", "voices"]);
-  assert.deepEqual([answer.epoch, answer.appId, answer.channel], [0, appId, entry.channel]);
-  assert.deepEqual(answer.voices.map(({ uid, hears, name }) => ({ uid, hears, name })), [{ uid: lee.voice, hears: lee.uid, name: "Lee" }, { uid: tomRow.voice, hears: tomRow.uid, name: "Tom" }]);
-  for (const voice of answer.voices) {
-    assert.deepEqual(Object.keys(voice), ["uid", "hears", "name", "token", "expiresAt"]);
-    assert.equal(voice.expiresAt, clock.now + 1800000);
-    voiceToken(voice.token, voice.uid, entry.channel);
-    assert.equal(verifyTokenSignature(voice.token, certificate), true);
+  const second = await discussions.enter(ownerId, id);
+  const tom = await join(token, "Tom");
+  const before = JSON.stringify(await store.snapshot());
+  for (const hears of [entry.me.uid, second.me.uid]) {
+    const answer = await discussions.voice(ownerId, id, { hears });
+    assert.deepEqual(Object.keys(answer), ["epoch", "appId", "channel", "voice"]);
+    assert.deepEqual([answer.epoch, answer.appId, answer.channel], [0, appId, entry.channel]);
+    assert.deepEqual(Object.keys(answer.voice), ["uid", "hears", "token", "expiresAt"]);
+    assert.deepEqual([answer.voice.uid, answer.voice.hears, answer.voice.expiresAt], [entry.voice, hears, clock.now + 1800000]);
+    voiceToken(answer.voice.token, entry.voice, entry.channel);
+    assert.equal(verifyTokenSignature(answer.voice.token, certificate), true);
   }
-  assert.deepEqual(await discussions.voices(ownerId, id, { people: [] }), { epoch: 0, appId, channel: entry.channel, voices: [] });
-  await assert.rejects(discussions.voices(otherId, id, { people: [lee.uid] }), failure(404, "not_found"));
-  for (const people of [undefined, null, lee.uid, String(lee.uid), [String(lee.uid)], [1.5], [Number.NaN], {}]) await assert.rejects(discussions.voices(ownerId, id, { people }), failure(422, "bad_request"), String(people));
-  await assert.rejects(discussions.voices(ownerId, id), failure(422, "bad_request"));
-  assert.equal((await discussions.voices(ownerId, id, { people: Array(100).fill(lee.uid) })).voices.length, 1);
+  assert.equal(JSON.stringify(await store.snapshot()), before, "nothing is written");
+  const refused = failure(422, "bad_request");
+  for (const hears of [tom.entry.me.uid, entry.voice, 12345, String(entry.me.uid), 1.5, Number.NaN, [entry.me.uid], null, undefined]) await assert.rejects(discussions.voice(ownerId, id, { hears }), refused, String(hears));
+  await assert.rejects(discussions.voice(ownerId, id, {}), refused);
+  await assert.rejects(discussions.voice(ownerId, id), refused);
+  await assert.rejects(discussions.voice(otherId, id, { hears: entry.me.uid }), failure(404, "not_found"));
+  // A device that left, and one whose lease ran out, are gone.
+  await discussions.leave(id, { ownerId }, { lease: second.lease });
+  await assert.rejects(discussions.voice(ownerId, id, { hears: second.me.uid }), refused);
+  clock.now += 61000;
+  await assert.rejects(discussions.voice(ownerId, id, { hears: entry.me.uid }), refused);
 });
 
-test("voices answer everybody at once: seven guests and two of the owner's devices", async (t) => {
-  const { discussions, open, join } = await setup(t);
-  const { id, token } = await open();
-  await discussions.enter(ownerId, id);
-  for (let n = 1; n <= 7; n++) await join(token, "Guest " + n);
-  const people = (await discussions.enter(ownerId, id)).people.filter((row, index, all) => index < all.length - 1).map((row) => row.uid);
-  assert.equal(people.length, 9);
-  assert.deepEqual((await discussions.voices(ownerId, id, { people })).voices.map(({ hears }) => hears), people);
+test("asking voice again gives a fresh token for the same voice uid, on the room's epoch now", async (t) => {
+  const { discussions, clock, open, join } = await setup(t);
+  const { id, token, entry } = await open();
+  const tom = await join(token, "Tom");
+  const ask = () => discussions.voice(ownerId, id, { hears: entry.me.uid });
+  const first = await ask();
+  clock.now += 30000;
+  const again = await ask();
+  assert.notEqual(again.voice.token, first.voice.token);
+  assert.deepEqual([again.voice.uid, again.voice.expiresAt], [entry.voice, first.voice.expiresAt + 30000]);
+  // Taking somebody out changes the epoch, the channel and the tokens; the voice uid stays.
+  await discussions.takeOut(ownerId, id, tom.entry.me.uid);
+  const moved = await ask();
+  assert.deepEqual([moved.epoch, moved.channel, moved.voice.uid], [1, channelFor(secret, id, 1), entry.voice]);
+  voiceToken(moved.voice.token, entry.voice, moved.channel);
+  assert.equal((await discussions.beat(id, { ownerId }, { lease: entry.lease, epoch: 0 })).voice, entry.voice);
 });
 
 test("the link turns off, and turning it on makes a new one each time", async (t) => {
@@ -526,7 +543,7 @@ test("taking a guest out moves everybody else to a new channel, and the old link
   assert.deepEqual(moved.people.map(({ name }) => name), ["Lee", "Ann"]);
   const guest = await discussions.beat(id, { guestToken: ann.guestToken }, { lease: ann.entry.lease, epoch: 0 });
   assert.deepEqual(privileges(guest.me.token), [{ privileges: { 1: 600, 2: 600 }, account: String(ann.entry.me.uid), channel }]);
-  assert.equal((await discussions.voices(ownerId, id, { people: [ann.entry.me.uid] })).channel, channel);
+  assert.equal((await discussions.voice(ownerId, id, { hears: owner.me.uid })).channel, channel);
   const [room] = (await store.snapshot()).discussions;
   assert.deepEqual(room.removed, [hashToken(tom.guestToken)]);
   assert.equal(room.people.some(({ uid }) => uid === tom.entry.me.uid), false);
@@ -539,7 +556,7 @@ test("taking a guest out moves everybody else to a new channel, and the old link
   // The owner's rows stay; only people in the room can be taken out, and only by its owner.
   const second = await discussions.enter(ownerId, id);
   for (const uid of [owner.me.uid, second.me.uid]) await assert.rejects(discussions.takeOut(ownerId, id, uid), failure(403, "owner"));
-  for (const uid of [tom.entry.me.uid, owner.people[0].voice, 12345, String(second.people.at(-1).uid), undefined]) await assert.rejects(discussions.takeOut(ownerId, id, uid), failure(404, "not_found"), String(uid));
+  for (const uid of [tom.entry.me.uid, owner.voice, 12345, String(second.people.at(-1).uid), undefined]) await assert.rejects(discussions.takeOut(ownerId, id, uid), failure(404, "not_found"), String(uid));
   await assert.rejects(discussions.takeOut(otherId, id, second.people.at(-1).uid), failure(404, "not_found"));
 });
 
@@ -557,12 +574,12 @@ test("ending a room sends everybody out, stops its link and drops its certificat
   await assert.rejects(discussions.leave(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease }), byOwner);
   await assert.rejects(join(token, "Ann"), byOwner);
   await assert.rejects(discussions.enter(ownerId, id), byOwner);
-  await assert.rejects(discussions.voices(ownerId, id, { people: [owner.me.uid] }), byOwner);
+  await assert.rejects(discussions.voice(ownerId, id, { hears: owner.me.uid }), byOwner);
   await assert.rejects(discussions.setLink(ownerId, id, { on: true }), byOwner);
   await assert.rejects(discussions.takeOut(ownerId, id, tom.entry.me.uid), byOwner);
   await assert.rejects(discussions.end(ownerId, id), byOwner);
   // Another account hears only that the room has ended, as for any room no longer kept.
-  await assert.rejects(discussions.voices(otherId, id, { people: [] }), byOwner);
+  await assert.rejects(discussions.voice(otherId, id, { hears: owner.me.uid }), byOwner);
   assert.equal(connections.calls, calls);
   assert.equal(held.has(id), false);
   const [room] = (await store.snapshot()).discussions;
@@ -774,7 +791,7 @@ test("a room past endsAt has ended with owner_left at every request, before the 
     "a join": ({ join, token }) => join(token, "Ann"),
     "a guest's beat": ({ discussions, id, tom }) => discussions.beat(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease, epoch: 0 }),
     "a guest's leave": ({ discussions, id, tom }) => discussions.leave(id, { guestToken: tom.guestToken }, { lease: tom.entry.lease }),
-    "voices": ({ discussions, id, owner }) => discussions.voices(ownerId, id, { people: [owner.me.uid] }),
+    "voice": ({ discussions, id, owner }) => discussions.voice(ownerId, id, { hears: owner.me.uid }),
     "setLink": ({ discussions, id }) => discussions.setLink(ownerId, id, { on: true }),
     "takeOut": ({ discussions, id, tom }) => discussions.takeOut(ownerId, id, tom.entry.me.uid),
     "end": ({ discussions, id }) => discussions.end(ownerId, id),
