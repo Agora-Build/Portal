@@ -66,7 +66,7 @@ export function removeParticipants(state, ids) {
     if (gone(space.hostId)) space.hostId = null;
   }
   if (state.spaceLeases) state.spaceLeases = state.spaceLeases.filter((lease) => !dropped.has(lease.spaceId) && !gone(lease.actorId) && !(lease.ids || []).some(gone));
-  // A room no longer kept counts as ended by its owner; the discussion service drops its certificate at the next sweep.
+  // A room no longer kept counts as ended by its owner.
   if (state.discussions) state.discussions = state.discussions.filter((room) => !gone(room.ownerId));
   return { spaces: dropped.size };
 }

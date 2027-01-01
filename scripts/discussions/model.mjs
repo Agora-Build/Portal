@@ -8,6 +8,7 @@ export const LIMITS = Object.freeze({
   ownerGoneMs: 300000,
   neverEnteredMs: 300000,
   purgeMs: 172800000,
+  roomMs: 3600000,
   renewBelowS: 180,
   ttl: Object.freeze({ owner: 1800, guest: 600, voice: 1800 }),
   joinTries: 20,

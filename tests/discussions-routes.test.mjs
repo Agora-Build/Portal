@@ -11,7 +11,7 @@ import { createModelClient, modelConfig } from "../scripts/models.mjs";
 import { agoraConfig, createAgoraCalls } from "../scripts/calls.mjs";
 import { createSignaling, signalingConfig } from "../scripts/spaces/signaling.mjs";
 import { createIdp } from "../scripts/idp.mjs";
-import { decodeToken } from "../scripts/atem-core.mjs";
+import { decodeToken, verifyTokenSignature } from "../scripts/atem-core.mjs";
 import { channelFor } from "../scripts/discussions/model.mjs";
 import { createDiscussions } from "../scripts/discussions/service.mjs";
 import { discussionsPerDay } from "../scripts/discussions/routes.mjs";
@@ -26,16 +26,16 @@ const env = { AGORA_APP_ID: appId, AGORA_APP_CERTIFICATE: "b".repeat(32), SPACES
 const linkToken = (link) => link.slice(link.lastIndexOf("/") + 1);
 const close = (instance) => new Promise((done) => { instance.close(done); instance.closeIdleConnections(); });
 
-// A server with a stand-in auth.agora.build and a Console connection that always has the certificate. The room service
-// is made here over the same store unless the test passes its own (`discussions`), or `own: true` lets the server make it.
+// A server with a stand-in auth.agora.build. The room service is made here over the same store, on the server's Agora
+// settings, unless the test passes its own (`discussions`), or `own: true` lets the server make it.
 async function start(t, { site = siteUrl, withIdp = true, own = false, discussions, server = {} } = {}) {
   const directory = await mkdtemp(resolve(tmpdir(), "discussions-routes-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const fake = await createFakeIdp({ issuer, clientId: "portal", clientSecret });
   const idp = withIdp ? createIdp({ issuer, clientId: "portal", clientSecret, siteUrl: site, request: fake.request }) : null;
   const store = createStore(resolve(root, "data/people.json"), resolve(directory, "state.json"), { log: () => {} });
-  const connections = { config: {}, async certificate(userId, projectId) { return { projectId, appId, certificate }; } };
-  const service = own ? undefined : discussions || createDiscussions({ store, connections, secret, siteUrl: site });
+  const connections = { config: {} };
+  const service = own ? undefined : discussions || createDiscussions({ store, agora: { appId, certificate, ready: true }, secret, siteUrl: site });
   const logs = [];
   const instance = createAppServer(root, {
     monitor: false, store, idp, siteUrl: site, billingClients: null, integrations: null, connections, log: (line) => logs.push(line),
@@ -67,7 +67,7 @@ const browser = (path) => "/api/stoa/discussions" + path;
 // The owner makes a room and enters it through the v1 API.
 async function openRoom(app) {
   const owner = await tokenFor(app);
-  const made = await ok(await call(app, v1(""), { bearer: owner.bearer, data: { projectId: "p1" } }), 201);
+  const made = await ok(await call(app, v1(""), { bearer: owner.bearer, data: {} }), 201);
   const entry = await ok(await call(app, v1("/" + made.id + "/enter"), { bearer: owner.bearer }));
   return { owner, made, entry, id: made.id, token: linkToken(made.link) };
 }
@@ -75,14 +75,14 @@ async function openRoom(app) {
 test("an owner makes a room under /api/v1 with stoa:rooms, and only there", async (t) => {
   const app = await start(t);
   const owner = await tokenFor(app);
-  const made = await ok(await call(app, v1(""), { bearer: owner.bearer, data: { projectId: "p1" } }), 201);
+  const made = await ok(await call(app, v1(""), { bearer: owner.bearer, data: {} }), 201);
   assert.deepEqual(Object.keys(made), ["id", "link", "linkOn"]);
   assert.match(made.link, /^http:\/\/localhost:3080\/stoa\/j\/[A-Za-z0-9_-]{32}$/);
   assert.equal(made.linkOn, true);
-  await refused(await call(app, v1(""), { bearer: owner.bearer, data: { projectId: "p1" } }), 409, "room_open", { id: made.id });
+  await refused(await call(app, v1(""), { bearer: owner.bearer, data: {} }), 409, "room_open", { id: made.id });
   // A token without the scope, and no token at all.
   const credits = await tokenFor(app, "credits");
-  const scope = await call(app, v1(""), { bearer: credits.bearer, data: { projectId: "p1" } });
+  const scope = await call(app, v1(""), { bearer: credits.bearer, data: {} });
   assert.match(scope.headers.get("www-authenticate"), /error="insufficient_scope", scope="stoa:rooms"/);
   await refused(scope, 403, "insufficient_scope");
   // An owner's beat with a token that lost the scope is told so, not sent to join as a guest.
@@ -94,14 +94,14 @@ test("an owner makes a room under /api/v1 with stoa:rooms, and only there", asyn
   const expired = await app.fake.issueAccessToken({ sub: owner.sub, scope: "stoa:rooms", exp: Math.floor(Date.now() / 1000) - 120 });
   for (const bearer of [undefined, "not-a-jwt", expired]) {
     for (const [path, method] of [["", "POST"], ["/" + made.id + "/enter", "POST"], ["/" + made.id + "/people/12", "DELETE"]]) {
-      const response = await call(app, v1(path), { method, bearer, ...(method === "POST" ? { data: { projectId: "p1" } } : {}) });
+      const response = await call(app, v1(path), { method, bearer, ...(method === "POST" ? { data: {} } : {}) });
       assert.equal(response.headers.get("www-authenticate"), 'Bearer error="invalid_token"', String(bearer).slice(0, 12) + " " + path);
       await refused(response, 401, "invalid_token");
     }
   }
   // Without the version, the owner's routes don't exist, with a token or without one.
-  assert.equal((await call(app, browser(""), { bearer: owner.bearer, data: { projectId: "p1" } })).status, 404);
-  assert.equal((await call(app, browser(""), { data: { projectId: "p1" } })).status, 404);
+  assert.equal((await call(app, browser(""), { bearer: owner.bearer, data: {} })).status, 404);
+  assert.equal((await call(app, browser(""), { data: {} })).status, 404);
   for (const [method, path] of [["POST", "/enter"], ["POST", "/voice"], ["PUT", "/link"], ["DELETE", "/people/12"], ["POST", "/end"]]) {
     assert.equal((await call(app, browser("/" + made.id + path), { method, ...(method === "DELETE" ? {} : { data: {} }) })).status, 404, method + " " + path);
     assert.equal((await call(app, browser("/" + made.id + path), { method, bearer: owner.bearer, ...(method === "DELETE" ? {} : { data: {} }) })).status, 404, method + " " + path + " with a token");
@@ -212,7 +212,7 @@ test("a guest asks for the voice AI with the cookie or X-Stoa-Guest, and the own
 
 test("over https the guest cookie is __Host-stoa_guest and Secure", async (t) => {
   const app = await start(t, { site: "https://agora.build", withIdp: false });
-  const { id, link } = await app.service.create(app.fake.accountId(), { projectId: "p1" });
+  const { id, link } = await app.service.create(app.fake.accountId());
   const joined = await call(app, browser("/join"), { data: { token: linkToken(link), name: "Tom" } });
   const tom = await ok(joined, 201);
   assert.deepEqual(joined.headers.getSetCookie(), ["__Host-stoa_guest=" + tom.guestToken + "; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200; Secure"]);
@@ -263,7 +263,7 @@ test("the owner's requests are limited to 60 a minute per account", async (t) =>
   await refused(await ask(), 429, "too_many_tries");
   // Another account has its own minute.
   const other = await tokenFor(app);
-  assert.equal((await call(app, v1(""), { bearer: other.bearer, data: { projectId: "p1" } })).status, 201);
+  assert.equal((await call(app, v1(""), { bearer: other.bearer, data: {} })).status, 201);
 });
 
 test("a browser join from another site is refused", async (t) => {
@@ -322,18 +322,20 @@ test("DISCUSSIONS_PER_DAY is a whole number from 1 to 1000, else 10 with one lin
   assert.match([...lines][0], /^DISCUSSIONS_PER_DAY /);
 });
 
-test("without a service given, the server makes one with its connections, site, channel secret and DISCUSSIONS_PER_DAY", async (t) => {
-  const before = process.env.DISCUSSIONS_PER_DAY;
-  t.after(() => { if (before === undefined) delete process.env.DISCUSSIONS_PER_DAY; else process.env.DISCUSSIONS_PER_DAY = before; });
-  process.env.DISCUSSIONS_PER_DAY = "1";
+test("without a service given, the server makes one with AGORA_APP_ID and AGORA_APP_CERTIFICATE, its site, channel secret and DISCUSSIONS_PER_DAY", async (t) => {
+  const names = ["DISCUSSIONS_PER_DAY", "AGORA_APP_ID", "AGORA_APP_CERTIFICATE"];
+  const before = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  t.after(() => { for (const name of names) if (before[name] === undefined) delete process.env[name]; else process.env[name] = before[name]; });
+  Object.assign(process.env, { DISCUSSIONS_PER_DAY: "1", AGORA_APP_ID: appId, AGORA_APP_CERTIFICATE: certificate });
   const app = await start(t, { own: true });
   const { owner, id, made, entry } = await openRoom(app);
   assert.match(made.link, /^http:\/\/localhost:3080\/stoa\/j\//);
   assert.equal(entry.channel, channelFor(secret, id, 0));
   assert.equal(entry.appId, appId);
+  assert.equal(verifyTokenSignature(entry.me.token, certificate), true);
   await ok(await call(app, v1("/" + id + "/end"), { bearer: owner.bearer }));
   // The service's own 429 keeps its code.
-  await refused(await call(app, v1(""), { bearer: owner.bearer, data: { projectId: "p1" } }), 429, "daily_limit");
+  await refused(await call(app, v1(""), { bearer: owner.bearer, data: {} }), 429, "daily_limit");
   process.env.DISCUSSIONS_PER_DAY = "0";
   const wrong = await start(t, { own: true });
   assert.equal(wrong.logs.filter((line) => line.includes("DISCUSSIONS_PER_DAY")).length, 1);
