@@ -36,14 +36,65 @@ test("the page has the name form, a polite status, the controls, and lists with 
   }
 });
 
-test("the page says the voice AI hears only the owner, before joining and in the room", async () => {
+test("the page says whom the voice AI hears: one person at a time before joining, and who it is in the room", async () => {
   const [html, script] = await Promise.all([read("stoa-join.html"), read("stoa-join.js")]);
   assert.match(html.match(/<form class="discussion-form" id="discussion-form">[\s\S]*?<\/form>/)[0], /<p class="discussion-hint" id="discussion-hears"><\/p>/);
-  assert.match(html, /id="discussion-words-title">What is said<\/h2>\s*<p class="discussion-hint" id="discussion-words-note"><\/p>/);
-  assert.ok(script.includes('const HEARS_OWNER = "The voice AI hears only the owner of this discussion.";'));
-  assert.ok(script.includes('const hearsOnly = (owner) => "The voice AI hears only " + owner + ".";'));
-  assert.match(script, /\$\("#discussion-hears"\)\.textContent = HEARS_OWNER;/);
-  assert.match(body(script, "start"), /\$\("#discussion-words-note"\)\.textContent = hearsOnly\(entry\.owner\);/);
+  assert.match(html, /id="discussion-words-title">What is said<\/h2>\s*<p class="discussion-hint" id="discussion-words-note" aria-live="polite"><\/p>/);
+  for (const line of [
+    'const HEARS_ONE = "The voice AI hears one person at a time. You can ask to talk to it.";',
+    'const hearsName = (name) => "The voice AI hears " + name + ".";',
+    'const HEARS_YOU = "The voice AI hears you.";',
+    'const NO_VOICE = "The voice AI isn\'t here right now.";'
+  ]) assert.ok(script.includes(line), line);
+  assert.match(script, /\$\("#discussion-hears"\)\.textContent = HEARS_ONE;/);
+  const show = body(script, "showVoice");
+  assert.match(show, /const words = !heardRow \? NO_VOICE : hears === me\.uid \? HEARS_YOU : hearsName\(heardRow\.name\);/);
+  // Set only when it changes, so the live note speaks only when the voice AI hears somebody else.
+  assert.match(show, /if \(wordsNote\.textContent !== words\) wordsNote\.textContent = words;/);
+  assert.match(body(script, "start"), /showVoice\(visit\);/);
+  assert.match(body(script, "beat"), /showVoice\(visit\);/);
+  assert.doesNotMatch(script, /HEARS_OWNER|hearsOnly/);
+});
+
+test("a guest asks to talk to the voice AI on their own row, cancels, and says Done while it hears them", async () => {
+  const [html, script] = await Promise.all([read("stoa-join.html"), read("stoa-join.js")]);
+  assert.match(html, /<div class="discussion-ask"><button class="button button-secondary button-small" type="button" id="discussion-ask">Ask to Talk to the Voice AI<\/button><span class="discussion-hint" id="discussion-ask-note" aria-live="polite"><\/span><\/div>/);
+  for (const line of [
+    'const ASK = "Ask to Talk to the Voice AI";',
+    'const CANCEL = "Cancel";',
+    'const DONE = "Done";',
+    'const asked = (owner) => "Asked. " + owner + " decides.";',
+    'const notNow = (owner) => owner + " said not now.";',
+    "const ASK_BEAT_MS = 5000;"
+  ]) assert.ok(script.includes(line), line);
+  const toggle = body(script, "toggleAsk");
+  // Ask when neither asking nor heard; otherwise Cancel or Done, both false.
+  assert.match(toggle, /const asks = hears !== me\.uid && !asksNow\(visit\.entry\);/);
+  assert.match(toggle, /api\("\/api\/stoa\/discussions\/" \+ id \+ "\/people\/" \+ me\.uid, \{ method: "PUT", body: JSON\.stringify\(\{ asks \}\) \}\)/);
+  assert.match(toggle, /if \(visit\.putting\) return;/);
+  assert.match(script, /askButton\.addEventListener\("click", \(\) => \{ if \(here\) toggleAsk\(here\); \}\);/);
+  const show = body(script, "showVoice");
+  assert.match(show, /askButton\.textContent = hears === me\.uid \? DONE : asks \? CANCEL : ASK;/);
+  assert.match(show, /const said = asks \? asked\(owner\) : visit\.notNow \? notNow\(owner\) : "";/);
+  // An open ask that a beat no longer shows, without the voice AI hearing this guest, was the owner's "not now".
+  assert.match(body(script, "beat"), /if \(visit\.asking && !asksNow\(next\)\) visit\.notNow = next\.hears !== next\.me\.uid;/);
+  // Beats every 5 seconds while the ask is open; none once the page is out.
+  assert.match(body(script, "pace"), /visit\.pace = setInterval\(\(\) => visit\.lease\.beatNow\(\), ASK_BEAT_MS\);/);
+  assert.match(body(script, "showVoice"), /pace\(visit, asks\);/);
+  assert.match(body(script, "out"), /pace\(visit, false\);/);
+  // A beat sent before the last ask answered keeps that answer's hears and ask.
+  assert.match(body(script, "beatApi"), /const sent = visit\.changes, next = await api\(url, init\);/);
+  assert.match(body(script, "beatApi"), /if \(\(sent === visit\.changes && !visit\.putting\) \|\| !next\?\.people\) return next;/);
+  assert.match(body(script, "start"), /createLease\(\{ api: \(url, init\) => beatApi\(visit, url, init\),/);
+});
+
+test("the voice AI joining or leaving the call beats at once, and counts its joins", async () => {
+  const script = await read("stoa-join.js");
+  assert.match(body(script, "connect"), /onChange: \(now\) => \{ if \(visit\.rtc === call\) \{ render\(visit\); voiceSeen\(visit, now\.peers\); \} \}/);
+  const seen = body(script, "voiceSeen");
+  assert.match(seen, /const present = peers\.some\(\(peer\) => peer\.uid === visit\.entry\.voice\);/);
+  assert.match(seen, /if \(present\) visit\.voiceJoins \+= 1;/);
+  assert.match(seen, /visit\.lease\.beatNow\(\);/);
 });
 
 test("the page has the Portal's header and footer, and what script.js needs", async () => {
@@ -115,8 +166,11 @@ test("written words come only from the room's voice uid, through createWords", a
   assert.match(script, /import \{ createAssembler, createWords \} from "\.\/stoa\/transcript\.js";/);
   const heard = body(script, "heard");
   assert.match(heard, /if \(here !== visit \|\| uid !== visit\.entry\.voice\) return;/);
-  assert.match(heard, /if \(message\) showWords\(visit\.words\.apply\(uid, message, visit\.entry\.channel\)\);/);
-  assert.match(body(script, "start"), /createWords\(\{ nameOf: \(\) => visit\.entry\.owner \}\)/);
+  // Its turn numbers start again each time it joins the call, so lines are kept per channel and per join.
+  assert.match(heard, /if \(message\) showWords\(visit\.words\.apply\(uid, message, visit\.entry\.channel \+ ":" \+ visit\.voiceJoins\)\);/);
+  // A person's words are named for whom the voice AI hears when they come; none while it hears nobody.
+  assert.match(body(script, "start"), /createWords\(\{ nameOf: \(\) => heardName\(visit\.entry\) \}\)/);
+  assert.match(script, /const heardName = \(entry\) => entry\.people\.find\(\(row\) => row\.uid === entry\.hears\)\?\.name \?\? null;/);
   // A line is text: the speaker and the words, each set with textContent.
   assert.match(body(script, "showWords"), /el\("li", \{\}, \[el\("strong", \{ text: line\.speaker \}\), el\("span"\)\]\)/);
   assert.match(body(script, "showWords"), /item\.lastChild\.textContent = line\.text;/);
@@ -125,7 +179,7 @@ test("written words come only from the room's voice uid, through createWords", a
 test("the beat uses createLease with the room's base, /beat and the lease and epoch; a new channel leaves and rejoins", async () => {
   const script = await read("stoa-join.js");
   assert.match(script, /import \{ createLease \} from "\.\/stoa\/lease\.js";/);
-  assert.match(body(script, "start"), /createLease\(\{ api, base: "\/api\/stoa\/discussions\/" \+ entry\.id, beatPath: "\/beat", body: \(\) => \(\{ lease: visit\.entry\.lease, epoch: visit\.entry\.epoch, \.\.\.\(visit\.renew \? \{ renew: true \} : \{\}\) \}\),/);
+  assert.match(body(script, "start"), /createLease\(\{ api: \(url, init\) => beatApi\(visit, url, init\), base: "\/api\/stoa\/discussions\/" \+ entry\.id, beatPath: "\/beat", body: \(\) => \(\{ lease: visit\.entry\.lease, epoch: visit\.entry\.epoch, \.\.\.\(visit\.renew \? \{ renew: true \} : \{\}\) \}\),/);
   // A renewal asks for a new token until a beat brings one.
   assert.match(script, /visit\.renew = true; await visit\.lease\.beatNow\(\{ force: true \}\);/);
   assert.match(script, /if \(next\.me\.token\) visit\.renew = false;/);
@@ -203,6 +257,6 @@ test("blocked autoplay shows Play call audio; the joined note and the empty scre
   assert.match(script, /const noScreen = \(owner\) => owner \+ " isn't sharing a screen or camera\.";/);
   assert.match(render, /note\.hidden = tiles\.size > 0;/);
   assert.match(render, /note\.textContent = noScreen\(visit\.entry\.owner\);/);
-  // Lines are kept per channel, so a voice AI that restarts its turns on a new channel adds lines.
-  assert.match(body(script, "heard"), /showWords\(visit\.words\.apply\(uid, message, visit\.entry\.channel\)\)/);
+  // Lines are kept per channel and per join, so a voice AI that restarts its turns adds lines.
+  assert.match(body(script, "heard"), /showWords\(visit\.words\.apply\(uid, message, visit\.entry\.channel \+ ":" \+ visit\.voiceJoins\)\)/);
 });

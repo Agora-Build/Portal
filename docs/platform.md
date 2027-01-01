@@ -262,7 +262,7 @@ the browser:
 | Billing account, checkout and manage | account | not accepted |
 | Stoa spaces (create, own, admin), profile, radar, signaling | account (spaces) or guest | not accepted |
 | `POST /stoa/discussions`; `POST /stoa/discussions/<id>/enter`, `/voice`, `/end`; `PUT /stoa/discussions/<id>/link`; `DELETE /stoa/discussions/<id>/people/<uid>` | not accepted | `stoa:rooms` ([Discussion rooms](#discussion-rooms)) |
-| `POST /stoa/discussions/join`, `/stoa/discussions/<id>/beat`, `/leave` | anyone with the link; the guest cookie | a guest sends `X-Stoa-Guest` and no token (a join neither); an owner's beat and leave: `stoa:rooms` ([Discussion rooms](#discussion-rooms)) |
+| `POST /stoa/discussions/join`, `/stoa/discussions/<id>/beat`, `/leave`; `PUT /stoa/discussions/<id>/people/<uid>` | anyone with the link; the guest cookie | a guest sends `X-Stoa-Guest` and no token (a join neither); an owner's beat, leave and Not Now: `stoa:rooms` ([Discussion rooms](#discussion-rooms)) |
 
 Bearer errors:
 
@@ -539,23 +539,26 @@ connection; the Portal keeps the room, its link, who is in it and their Agora to
 certificate only in this process's memory while the room lives. Astation calls the owner's routes with the one
 sign-in's access token; guests join on the page at `/stoa/j/<token>` or in Astation.
 
-A room has one voice AI, which joins with the room's voice uid (`voice` in every entry). By default it hears only the
-owner: the owner device named in `hears`. The other people hear it and see its words, but it doesn't hear them.
+A room has one voice AI, which joins with the room's voice uid (`voice` in every entry). It hears one person at a
+time, `hears` in every entry: by default the owner's device, and anybody in the room when the owner hands it over. A
+guest can ask for it (`asks: true` on their row), and the owner allows it or says not now. The Station restarts the
+voice AI on its new person. While guests are in, the owner's device beats every 5 seconds to learn of asks.
 
-The owner's routes exist only under `/api/v1` and need `stoa:rooms`. A guest's join, beat and leave are at
+The owner's routes exist only under `/api/v1` and need `stoa:rooms`. A guest's join, beat, leave and asks are at
 `/api/stoa/discussions/…` for the browser, with the room-only guest cookie (`__Host-stoa_guest`, or `stoa_guest` over
 http), and at `/api/v1/stoa/discussions/…` for apps, with the header `X-Stoa-Guest: <guestToken>` from the join's
 answer. A guest's calls under `/api/v1` carry `X-Stoa-Guest` and no `Authorization` header; a join carries neither. An
-owner's beat and leave carry the access token. The table writes the browser's paths; apps call the same paths with
+owner's beat, leave and Not Now carry the access token. The table writes the browser's paths; apps call the same paths with
 `/api/v1` in place of `/api`.
 
 | Method and path | Who | Answer |
 | --- | --- | --- |
 | `POST /api/stoa/discussions` `{ projectId }` | Owner | 201 `{ id, link, linkOn: true }`. 409 `room_open` with `{ id }`; 429 `daily_limit`; 404 `no_project`; 409 `connect_agora` when Agora Console isn't connected or must be connected again; 409 `no_certificate`; 503 `agora_unavailable` when Agora Console can't be reached |
 | `POST /api/stoa/discussions/<id>/enter` | Owner | An entry (design §3.17); each of the owner's devices that enters is its own owner row |
-| `POST /api/stoa/discussions/<id>/voice` `{ hears: uid }` | Owner | `{ epoch, appId, channel, voice: { uid, hears, token, expiresAt } }`: a new token for the room's voice uid, for a voice AI that hears `hears`. `hears` is one of the owner's own rows whose lease runs, else 422 `bad_request` |
+| `POST /api/stoa/discussions/<id>/voice` `{ hears: uid \| null }` | Owner | Names whom the voice AI hears: anybody in the room whose lease runs, else 422 `bad_request`; it clears their ask. With a uid, `{ epoch, appId, channel, voice: { uid, hears, token, expiresAt } }`, a new token for the room's voice uid. With `null` (nobody), `{ epoch, appId, channel, voice: { uid, hears: null } }`, with no token |
 | `PUT /api/stoa/discussions/<id>/link` `{ on }` | Owner | `{ link, linkOn }`; `link` is null when off |
 | `DELETE /api/stoa/discussions/<id>/people/<uid>` | Owner | `{ epoch, link }`: the guest is out, a new epoch and a new link (`link` is null while the link is off). Owner rows can't be taken out |
+| `PUT /api/stoa/discussions/<id>/people/<uid>` `{ asks }` | A guest, on their own row; the owner, only `false` | `{ asks, hears }`. A guest's `true` asks to talk to the voice AI, `false` cancels, and `false` while it hears them is Done (`hears` becomes null). The owner's `false` is Not Now |
 | `POST /api/stoa/discussions/<id>/end` | Owner | `{ ended: true }` |
 | `POST /api/stoa/discussions/join` `{ token, name }` | Anyone with a link | 201: an entry, with `guestToken`; the browser also gets it as a cookie. 403 `link_off` (also an unknown or old link); 410 `ended`; 409 `full`; 422 `name`; 429 `too_many_tries` |
 | `POST /api/stoa/discussions/<id>/beat` `{ lease, epoch, renew? }` | Anyone in it | The entry. 410 with `code` `ended`, `taken_out` or `lost`; with `ended`, also `reason`: `ended_by_owner`, `owner_left` or `project` |
@@ -567,10 +570,11 @@ the table:
 - a missing, bad or expired bearer answers 401 `invalid_token` (with `WWW-Authenticate: Bearer error="invalid_token"`);
 - a token without the scope answers 403 `insufficient_scope` (with `WWW-Authenticate: Bearer error="insufficient_scope",
   scope="stoa:rooms"`);
-- a guest's beat or leave without the cookie or the header answers 401 `guest`;
+- a guest's beat, leave or ask without the cookie or the header answers 401 `guest`;
 - another account's room answers 404 `not_found`, and invalid input 422 `bad_request`;
-- taking out one of the owner's own rows answers 403 `owner`;
-- once a room has ended, every request about it (enter, voice, link, people, end, beat and leave) answers 410 `ended`
+- taking out one of the owner's own rows answers 403 `owner`, and so does a guest's ask on somebody else's row or
+  the owner's `asks: true`; a uid not in the room answers 404 `not_found`;
+- once a room has ended, every request about it (enter, voice, link, people, asks, end, beat and leave) answers 410 `ended`
   with its `reason`.
 
 An entry, the guest cookie and the guests' page are described in design §3.17.
@@ -578,12 +582,13 @@ An entry, the guest cookie and the guests' page are described in design §3.17.
 **Limits.** One open room per account. `DISCUSSIONS_PER_DAY` sets the rooms per owner per UTC day: a whole number from
 1 to 1000, 10 when unset (100 on dev, for testing); past it, 429 `daily_limit`. At most 7 guests (409 `full`); each of
 the owner's devices that enters is its own row and takes no guest's seat. Joining: 20 tries in 10 minutes per client
-address and per link. The owner's requests: 60 a minute per account. A guest's beats and leaves: 30 a minute per guest
+address and per link. The owner's requests: 60 a minute per account. A guest's beats, leaves and asks: 30 a minute per guest
 and 240 a minute per client address. Past these, 429 `too_many_tries`.
 
 **Leases.** Entering or joining gives a 60-second lease. The page and the apps beat every 20 seconds with
 `{ lease, epoch }` from their last entry; a beat answers with the entry, with new tokens only when the epoch changed or
-the old ones end within 3 minutes. When its token is about to end, a client beats with `renew: true` and always gets a
+the old ones end within 3 minutes. The guests' page beats every 5 seconds while its own ask is open, and once at
+once when the voice uid leaves or joins the call. When its token is about to end, a client beats with `renew: true` and always gets a
 new one; the answer with the last one may have been lost. While Agora Console can't be reached, such a beat still
 renews the lease, without a token, so try again on the next beat. A room ends 5 minutes after its last owner lease has gone (or 5 minutes after it was
 made, if no owner entered) and is forgotten 48 hours after it ended.

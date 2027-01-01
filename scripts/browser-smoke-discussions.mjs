@@ -8,14 +8,15 @@
 // The Portal runs in this process with its room service over a temporary store and a Console connection that always
 // has the certificate, and a stand-in auth.agora.build, so script.js's quiet sign-in check is set up as in production.
 // The owner and the other guests act through the service. The browser gets a stub AgoraRTC for /assets/agora-rtc.js
-// that records joins, subscriptions and publishing, and lets this script fire user-published and stream-message, or
-// fail the next join. The page's clock is Playwright's, so a beat comes when this script moves it on.
+// that records joins, subscriptions and publishing, and lets this script fire user-published, user-left and
+// stream-message, or fail the next join. The page's clock is Playwright's, so a beat comes when this script moves it on.
 //
 // At each viewport it checks: Referrer-Policy and no quiet sign-in trip; the name form, Open in Astation, Get Astation
 // hidden; joining with the keyboard; the people (owner and guests); the microphone starting off, then on, and the
 // status with it; the owner's video subscribed and a guest's not, the owner's screen shown (and a note before); Play
 // call audio when autoplay is blocked; who is talking, from volume levels; written words with their speaker, and none
-// starting with "["; a late speaker heard after one beat at once; a second tab losing the first ("Join again");
+// starting with "["; whom the voice AI hears, asking for it, Cancel, the owner's Not Now, being chosen while asking,
+// the voice AI restarting with its turns counted anew, and Done; a late speaker heard after one beat at once; a second tab losing the first ("Join again");
 // somebody else taken out moving the call to the new channel; a failed call join; taken out; ended; no Signaling SDK; without the SDK still the people and a
 // status; a full room; a link turned off; no horizontal overflow; no console errors; and the link's token in no other
 // address and no server log line. With SCREENSHOT_DIR set, it saves the joined page at each viewport there.
@@ -109,6 +110,7 @@ const STUB_RTC = `(() => {
       current.emit("user-published", user, media);
       return true;
     },
+    leave(uid) { if (!current) return false; current.remoteUsers = current.remoteUsers.filter((each) => each.uid !== uid); current.emit("user-left", { uid }); return true; },
     message(uid, text) { if (!current) return false; current.emit("stream-message", uid, new TextEncoder().encode(text)); return true; },
     volume(levels) { if (!current) return false; current.emit("volume-indicator", levels); return true; },
     blockAutoplay() { window.AgoraRTC.onAutoplayFailed?.(); }
@@ -192,6 +194,8 @@ async function flow(browser, viewport, index) {
   const made = await discussions.create(ownerId, { projectId: "p1" }), id = made.id;
   let link = tokenOf(made.link);
   const owner = await discussions.enter(ownerId, id);
+  // The owner's Astation names the owner's device first.
+  await discussions.voice(ownerId, id, { hears: owner.me.uid });
   const tom = await discussions.join({ token: link, name: "Tom" });
   const ownerUid = owner.me.uid, voice = owner.voice, tomUid = tom.entry.me.uid;
   // A uid that is neither a person's nor the room's voice uid.
@@ -208,6 +212,7 @@ async function flow(browser, viewport, index) {
       check(await page.getByRole("textbox", { name: "Your name" }).isVisible() && await page.getByRole("button", { name: "Join", exact: true }).isVisible(), tag + "the name form shows, with Join");
       check(await page.getByRole("link", { name: "Open in Astation" }).getAttribute("href") === "astation://stoa/j/" + link, tag + "Open in Astation is astation://stoa/j/<token>");
       check(await page.locator("#discussion-get").isHidden(), tag + "Get Astation is hidden while it has no address");
+      check(await page.locator("#discussion-hears").textContent() === "The voice AI hears one person at a time. You can ask to talk to it.", tag + "the form says \"The voice AI hears one person at a time. You can ask to talk to it.\"");
       await page.waitForLoadState("networkidle");
       check(new URL(page.url()).pathname === "/stoa/j/" + link && !seen.requests.some((request) => new URL(request.url).pathname.startsWith("/auth/")), tag + "the quiet sign-in check doesn't take the guest away");
       await overflowCheck(page, tag, "before joining");
@@ -221,7 +226,7 @@ async function flow(browser, viewport, index) {
       await page.locator("#discussion-room").waitFor({ state: "visible", timeout: 5000 });
       check(await page.locator("h1").textContent() === "Join Lee's discussion", tag + "the title names the owner");
       const hears = page.locator("#discussion-words-note");
-      check(await hears.isVisible() && await hears.textContent() === "The voice AI hears only Lee.", tag + "under the words' heading it says \"The voice AI hears only Lee.\"");
+      check(await hears.isVisible() && await hears.textContent() === "The voice AI hears Lee.", tag + "under the words' heading it says \"The voice AI hears Lee.\"");
       check(await page.locator("#discussion-form").isHidden() && await page.locator("#discussion-apps").isHidden(), tag + "the form and the app links go once joined");
       await page.locator("#discussion-mic[aria-disabled=\"false\"]").waitFor({ timeout: 5000 });
       const ada = (await roomOf(id)).people.find((row) => row.name === "Ada");
@@ -306,6 +311,50 @@ async function flow(browser, viewport, index) {
       const { microphones, published } = await record(page);
       check(microphones === 1 && published.includes("audio"), tag + "Enter on the microphone turns it on and publishes it");
       check(await statusOf(page) === "You're in.", tag + "the status no longer says the microphone is off");
+    });
+
+    await step(tag + "asking to talk to the voice AI", async () => {
+      const me = (await record(page)).joins.at(-1).uid;
+      const button = page.locator("#discussion-ask"), said = page.locator("#discussion-ask-note"), hears = page.locator("#discussion-words-note");
+      const row = async () => (await roomOf(id)).people.find((each) => each.uid === me);
+      const beats = () => seen.requests.filter((request) => new URL(request.url).pathname.endsWith("/beat")).length;
+      const asked = async (label) => { await button.click(); await until(async () => await said.textContent() === "Asked. Lee decides.", label); };
+      check(await button.isVisible() && await button.textContent() === "Ask to Talk to the Voice AI", tag + "the button says \"Ask to Talk to the Voice AI\"");
+      await asked("the asked note");
+      check(await button.textContent() === "Cancel" && (await row()).asks === true, tag + "asking: \"Asked. Lee decides.\" with Cancel, and the row asks");
+      const before = beats();
+      await page.clock.fastForward(5000);
+      await until(async () => beats() > before, "a beat within 5 seconds", 3000);
+      check(true, tag + "while asking, the page beats within 5 seconds");
+      await button.click();
+      await until(async () => await button.textContent() === "Ask to Talk to the Voice AI" && await said.textContent() === "", "cancelled");
+      check(!("asks" in await row()), tag + "Cancel takes the ask back, with no note");
+      await asked("asked again");
+      await discussions.setAsks(id, { ownerId }, me, { asks: false });
+      await page.clock.fastForward(5000);
+      await until(async () => await said.textContent() === "Lee said not now.", "the not-now note");
+      check(await button.textContent() === "Ask to Talk to the Voice AI", tag + "the owner's Not Now: \"Lee said not now.\" and the button is back");
+      await asked("asked a third time");
+      await discussions.voice(ownerId, id, { hears: me });
+      await page.clock.fastForward(5000);
+      await until(async () => await hears.textContent() === "The voice AI hears you.", "hears you");
+      check(await button.textContent() === "Done" && await said.textContent() === "", tag + "chosen while asking: \"The voice AI hears you.\" with Done, and no \"said not now\"");
+      // The Station restarts the voice AI for its new person: it leaves the call and joins again, counting turns anew.
+      const left = beats();
+      await page.evaluate((uid) => window.__rtc.leave(uid), voice);
+      await until(async () => beats() > left, "a beat when the voice AI leaves", 3000);
+      check(true, tag + "the voice AI leaving the call brings a beat at once");
+      await page.evaluate((uid) => window.__rtc.publish(uid, "audio"), voice);
+      await until(() => subscribed(page, voice, "audio"), "the voice AI back");
+      await page.evaluate(([uid, parts]) => { for (const part of parts) window.__rtc.message(uid, part); }, [voice, voiceParts({ object: "user.transcription", text: "Can you hear me?", turn_id: 1 })]);
+      await until(async () => await page.locator("#discussion-words li").count() === 3, "a third line");
+      const lines = await page.locator("#discussion-words li").evaluateAll((items) => items.map((item) => [item.querySelector("strong").textContent, item.lastChild.textContent]));
+      check(JSON.stringify(lines[0]) === JSON.stringify(["Lee", "Shall we start with the parser?"]) && JSON.stringify(lines[2]) === JSON.stringify(["Ada", "Can you hear me?"]), tag + "after the restart, turn 1 is a new line named for the guest it hears, and the owner's line stays (" + JSON.stringify(lines) + ")");
+      await button.click();
+      await until(async () => await hears.textContent() === "The voice AI isn't here right now.", "nobody heard");
+      check(await button.textContent() === "Ask to Talk to the Voice AI" && (await roomOf(id)).hears === null, tag + "Done: \"The voice AI isn't here right now.\", and it hears nobody");
+      await overflowCheck(page, tag, "with the voice AI's button");
+      await discussions.voice(ownerId, id, { hears: ownerUid });
     });
 
     await step(tag + "a second tab of this browser", async () => {

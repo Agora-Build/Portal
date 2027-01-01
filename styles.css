@@ -635,7 +635,9 @@ dialog h2 { font-size: 30px; line-height: 1.25; font-weight: 500; letter-spacing
 .discussion-screen { position: relative; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 5px; background: #202824; }
 .discussion-panel { min-width: 0; padding: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }
 .discussion-controls { display: flex; flex-wrap: wrap; gap: 8px; }
-.discussion-controls [aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
+.discussion-controls [aria-disabled="true"], .discussion-ask [aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
+.discussion-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; }
+.discussion-ask .discussion-hint { margin: 0; }
 .discussion-heading { margin: 22px 0 10px; font: 500 12px var(--mono); letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
 .discussion-people, .discussion-words { list-style: none; margin: 0; padding: 0; }
 .discussion-person { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 0; font-size: 14px; overflow-wrap: anywhere; }
