@@ -74,11 +74,11 @@ export const API_V1 = "/api/v1/";
 const bearerRoutes = new Set(["GET /api/me", "GET /api/credits/balance", "GET /api/credits/statement", "POST /api/marketplaces/chat", "POST /api/marketplaces/tts", "GET /api/connections", "GET /api/connections/agora/projects", "POST /api/connections/agora/certificate", "POST /api/connections/agora/token", "DELETE /api/connections/agora", "POST /api/platform/credits/reserve", "POST /api/platform/credits/settle", "GET /api/integrations", "POST /api/stations/reports", "GET /api/stations/changes"]);
 // The token routes with a pattern: an app's approval, delegated host work's (D29) native revoke and Station directory
 // (the browser's revoke and GET /api/stations are the same paths without a token), and discussion rooms (§3.17): the
-// owner's routes, and the guests' join, beat and leave, which apps call under /api/v1 with X-Stoa-Guest instead.
+// owner's routes, and the guests' join, beat, leave and asks, which apps call under /api/v1 with X-Stoa-Guest instead.
 const bearerPatterns = [
   /^POST \/api\/integrations\/[A-Za-z0-9_-]{1,64}\/approval$/, /^POST \/api\/integrations\/[A-Za-z0-9_-]{1,64}\/revoke$/, /^GET \/api\/stations$/,
   /^POST \/api\/stoa\/discussions$/, /^POST \/api\/stoa\/discussions\/join$/, /^POST \/api\/stoa\/discussions\/[0-9a-f-]{36}\/(enter|voice|end|beat|leave)$/,
-  /^PUT \/api\/stoa\/discussions\/[0-9a-f-]{36}\/link$/, /^DELETE \/api\/stoa\/discussions\/[0-9a-f-]{36}\/people\/[0-9]{1,10}$/
+  /^PUT \/api\/stoa\/discussions\/[0-9a-f-]{36}\/link$/, /^(PUT|DELETE) \/api\/stoa\/discussions\/[0-9a-f-]{36}\/people\/[0-9]{1,10}$/
 ];
 const isBearerRoute = (route) => bearerRoutes.has(route) || bearerPatterns.some((pattern) => pattern.test(route));
 // A Station's own report token (sub = its s- report client; a built-in Station has no owner) is not an account: it

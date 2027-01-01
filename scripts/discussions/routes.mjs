@@ -1,6 +1,7 @@
 // HTTP routes for discussion rooms (docs/design.md §3.17). Astation calls the owner's routes under /api/v1 with an
-// access token that has stoa:rooms; they don't exist without the version. Guests join, beat and leave: the browser at
-// /api/stoa/discussions/… with the guest cookie, Astation's app under /api/v1 with the X-Stoa-Guest header.
+// access token that has stoa:rooms; they don't exist without the version. Guests join, beat, leave and ask for the voice
+// AI: the browser at /api/stoa/discussions/… with the guest cookie, Astation's app under /api/v1 with the X-Stoa-Guest
+// header. The owner's device says not now to an ask under /api/v1 on the same route.
 import { AppError } from "../store.mjs";
 import { LIMITS, hashToken } from "./model.mjs";
 
@@ -41,7 +42,7 @@ export async function handleDiscussions({ path, method, versioned, read, caller,
     tries("discussion-owner:" + sub, LIMITS.ownerPerMinute, MINUTE_MS);
     return sub;
   };
-  // On beat and leave the caller is a guest by the header under /api/v1, also beside an access token (an app that is a
+  // On beat, leave and asks the caller is a guest by the header under /api/v1, also beside an access token (an app that is a
   // guest in somebody else's room), and by the cookie without the version. Otherwise a token with stoa:rooms is the
   // owner's device. A guest is never given an ownerId; guests' requests are limited per guest token and per address.
   const who = () => {
@@ -69,6 +70,7 @@ export async function handleDiscussions({ path, method, versioned, read, caller,
   const route = method + " " + (uid === undefined ? action : "people");
   if (route === "POST beat") return { status: 200, body: await discussions.beat(id, who(), await read()) };
   if (route === "POST leave") { await discussions.leave(id, who(), await read()); return { status: 204 }; }
+  if (route === "PUT people") return { status: 200, body: await discussions.setAsks(id, who(), Number(uid), await read()) };
   if (!versioned) return null;
   if (route === "POST enter") return { status: 200, body: await discussions.enter(owner(), id) };
   if (route === "POST voice") return { status: 200, body: await discussions.voice(owner(), id, await read()) };

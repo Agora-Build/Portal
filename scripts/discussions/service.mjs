@@ -1,6 +1,6 @@
 // Discussion rooms (docs/design.md §3.17): making a room, the owner's devices entering, guests joining through the
-// link, beats and leaving, the voice AI's token, the link, taking a guest out, ending, and the sweep that ends rooms
-// without an owner and purges ended ones. The project's certificate is held only in this process's memory, keyed by
+// link, beats and leaving, whom the voice AI hears and guests asking for it, the link, taking a guest out, ending, and
+// the sweep that ends rooms without an owner and purges ended ones. The project's certificate is held only in this process's memory, keyed by
 // room id.
 import { randomInt, randomUUID } from "node:crypto";
 import { AppError } from "../store.mjs";
@@ -17,6 +17,7 @@ const ended = (reason) => new AppError(410, "This discussion has ended.", { code
 const lost = () => new AppError(410, "You are no longer in this discussion.", { code: "lost" });
 const linkOff = () => new AppError(403, "This link doesn't open a discussion.", { code: "link_off" });
 const takenOut = () => new AppError(410, "You were taken out of this discussion.", { code: "taken_out" });
+const notInRoom = () => new AppError(404, "This person is not in the discussion.", { code: "not_found" });
 // What makes a room made earlier unusable after a restart: no Console connection, no such project, or no certificate.
 const PROJECT_GONE = new Set(["connect_agora", "no_project", "no_certificate"]);
 // Thrown inside the service for a live room past its endsAt. The store drops a transaction that throws, so the request
@@ -65,6 +66,8 @@ function attending(state, id, who, lease, at) {
 }
 
 const live = (room, at) => room.people.filter((row) => row.leaseExpiresAt > at);
+// Whom the voice AI hears: nobody once that person's lease has ended.
+const heard = (room, at) => live(room, at).some((row) => row.uid === room.hears) ? room.hears : null;
 
 // Null while an owner lease runs. Otherwise when the room ends: 5 minutes after the last owner lease ended, or after the
 // room was made if no owner ever entered. Owner rows stay while the room lives, so their leases tell.
@@ -83,7 +86,7 @@ function due(room, at) {
 
 // Nothing about the people is kept once a room has ended. Its link hash stays until the purge, so the link answers
 // that the room has ended.
-const close = (room, reason, at) => Object.assign(room, { endedAt: at, endReason: reason, people: [], removed: [] });
+const close = (room, reason, at) => Object.assign(room, { endedAt: at, endReason: reason, hears: null, people: [], removed: [] });
 
 // `certificates` holds, by room id, the promise of each room's certificate; a test may pass its own Map to see it.
 export function createDiscussions({ store, connections, secret, siteUrl, now = Date.now, random = randomInt, roomsPerDay = LIMITS.roomsPerDay, certificates = new Map() }) {
@@ -171,11 +174,11 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
 
   function entryFor(state, room, person, lease, signed, at) {
     return {
-      id: room.id, lease, epoch: room.epoch, appId: room.appId, channel: channelFor(secret, room.id, room.epoch), voice: room.voice, voiceAI: true,
+      id: room.id, lease, epoch: room.epoch, appId: room.appId, channel: channelFor(secret, room.id, room.epoch), voice: room.voice, hears: heard(room, at), voiceAI: true,
       ...(person.role === "owner" ? { linkOn: room.linkHash !== null } : {}),
       owner: ownerName(state, room.ownerId), endsAt: endsAt(room, at),
       me: { uid: person.uid, ...signed },
-      people: live(room, at).map(({ uid, name, role }) => ({ uid, name, role })),
+      people: live(room, at).map(({ uid, name, role, asks }) => ({ uid, name, role, ...(asks ? { asks } : {}) })),
     };
   }
 
@@ -193,7 +196,7 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
         const overdue = state.discussions.filter((room) => room.ownerId === ownerId && room.endedAt === null && due(room, at));
         for (const room of overdue) close(room, "owner_left", at);
         mayCreate(state, ownerId, at);
-        const room = { id: randomUUID(), ownerId, projectId, appId, epoch: 0, voice: newUid(new Set(), random), linkHash: hashToken(link), createdAt: at, endedAt: null, endReason: null, removed: [], people: [] };
+        const room = { id: randomUUID(), ownerId, projectId, appId, epoch: 0, voice: newUid(new Set(), random), hears: null, linkHash: hashToken(link), createdAt: at, endedAt: null, endReason: null, removed: [], people: [] };
         state.discussions.push(room);
         return { id: room.id, overdue: overdue.map((room) => room.id) };
       });
@@ -264,14 +267,43 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
         attending(state, id, who, input?.lease, at).person.leaseExpiresAt = at;
       });
     }),
-    // A token for the room's voice uid, for the voice AI that hears one of the owner's devices. Nothing is written, so
-    // the room is looked at again in a snapshot once the certificate is there.
+    // Whom the voice AI hears: anybody in the room, or nobody (null). Naming somebody clears their ask and answers a
+    // token for the room's voice uid; nobody needs no token, so Console isn't asked.
     voice: request(async (ownerId, id, input) => {
-      const certificate = await certificateFor(ownedRoom(await store.snapshot(), ownerId, id, now()));
-      const state = await store.snapshot(), at = now(), room = ownedRoom(state, ownerId, id, at), hears = input?.hears;
-      if (!live(room, at).some((row) => row.role === "owner" && row.uid === hears)) throw badRequest("Name one of your own devices in this discussion.");
-      const channel = channelFor(secret, room.id, room.epoch);
-      return { epoch: room.epoch, appId: room.appId, channel, voice: { uid: room.voice, hears, ...signFor("voice", { appId: room.appId, certificate, channel, uid: room.voice, now: at }) } };
+      const hears = input?.hears;
+      const check = (room, at) => { if (hears !== null && !live(room, at).some((row) => row.uid === hears)) throw badRequest("Name somebody in this discussion."); };
+      const looked = ownedRoom(await store.snapshot(), ownerId, id, now());
+      check(looked, now());
+      const certificate = hears === null ? null : await certificateFor(looked);
+      return store.transaction((state) => {
+        const at = now(), room = ownedRoom(state, ownerId, id, at);
+        check(room, at);
+        room.hears = hears;
+        for (const row of room.people) if (row.uid === hears) delete row.asks;
+        const channel = channelFor(secret, room.id, room.epoch);
+        const signed = certificate ? signFor("voice", { appId: room.appId, certificate, channel, uid: room.voice, now: at }) : {};
+        return { epoch: room.epoch, appId: room.appId, channel, voice: { uid: room.voice, hears, ...signed } };
+      });
+    }),
+    // A guest asks to talk to the voice AI, or stops asking, on their own row only; stopping while it hears them (Done)
+    // leaves it hearing nobody. The owner may only stop an ask (Not Now), on any row.
+    setAsks: request(async (id, who, uid, input) => {
+      if (typeof input?.asks !== "boolean") throw badRequest("Say whether you ask to talk to the voice AI.");
+      return store.transaction((state) => {
+        const at = now(), room = who?.ownerId ? ownedRoom(state, who.ownerId, id, at) : liveRoom(state, id, at);
+        const guestHash = !who?.ownerId && typeof who?.guestToken === "string" ? hashToken(who.guestToken) : null;
+        if (guestHash !== null && room.removed.includes(guestHash)) throw takenOut();
+        const person = live(room, at).find((row) => row.uid === uid);
+        if (!person) throw notInRoom();
+        const own = guestHash !== null && person.guestHash === guestHash;
+        if (!own && (input.asks || !who?.ownerId)) throw new AppError(403, "Only that guest can ask to talk to the voice AI.", { code: "owner" });
+        if (input.asks && room.hears !== person.uid) person.asks = true;
+        if (!input.asks) {
+          delete person.asks;
+          if (own && room.hears === person.uid) room.hears = null;
+        }
+        return { asks: person.asks === true, hears: heard(room, at) };
+      });
     }),
     // Turning the link on always makes a new one, and the one before stops.
     setLink: request(async (ownerId, id, input) => {
@@ -293,6 +325,7 @@ export function createDiscussions({ store, connections, secret, siteUrl, now = D
         if (person.role === "owner") throw new AppError(403, "The owner's own devices can't be taken out.", { code: "owner" });
         room.removed.push(person.guestHash);
         room.people = room.people.filter((row) => row !== person);
+        if (room.hears === uid) room.hears = null;
         room.epoch += 1;
         const link = room.linkHash === null ? null : newSecret(24);
         if (link) room.linkHash = hashToken(link);

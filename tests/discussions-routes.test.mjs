@@ -122,7 +122,11 @@ test("the owner's enter, voice, link, take out, beat and end answer under /api/v
   const answer = await ok(await call(app, v1("/" + id + "/voice"), { bearer: owner.bearer, data: { hears: entry.me.uid } }));
   assert.deepEqual(Object.keys(answer), ["epoch", "appId", "channel", "voice"]);
   assert.deepEqual([answer.voice.uid, answer.voice.hears], [entry.voice, entry.me.uid]);
-  await refused(await call(app, v1("/" + id + "/voice"), { bearer: owner.bearer, data: { hears: tom.me.uid } }), 422, "bad_request");
+  assert.equal((await ok(await call(app, v1("/" + id + "/voice"), { bearer: owner.bearer, data: { hears: tom.me.uid } }))).voice.hears, tom.me.uid);
+  assert.deepEqual(await ok(await call(app, v1("/" + id + "/voice"), { bearer: owner.bearer, data: { hears: null } })), { epoch: 0, appId, channel: entry.channel, voice: { uid: entry.voice, hears: null } });
+  await refused(await call(app, v1("/" + id + "/voice"), { bearer: owner.bearer, data: { hears: entry.voice } }), 422, "bad_request");
+  // Only the owner names whom the voice AI hears: a guest's header is no token.
+  await refused(await call(app, v1("/" + id + "/voice"), { guest: tom.guestToken, data: { hears: tom.me.uid } }), 401, "invalid_token");
   assert.deepEqual(await ok(await call(app, v1("/" + id + "/link"), { method: "PUT", bearer: owner.bearer, data: { on: false } })), { link: null, linkOn: false });
   const on = await ok(await call(app, v1("/" + id + "/link"), { method: "PUT", bearer: owner.bearer, data: { on: true } }));
   assert.match(on.link, /\/stoa\/j\/[A-Za-z0-9_-]{32}$/);
@@ -182,6 +186,28 @@ test("a guest joins from the browser with a cookie, and from an app with X-Stoa-
   // Join's own refusals keep their codes.
   await refused(await call(app, browser("/join"), { data: { token: "x".repeat(32), name: "Bo" } }), 403, "link_off");
   await refused(await call(app, browser("/join"), { data: { token, name: " " } }), 422, "name");
+});
+
+test("a guest asks for the voice AI with the cookie or X-Stoa-Guest, and the owner says not now under /api/v1", async (t) => {
+  const app = await start(t);
+  const { owner, id, token } = await openRoom(app);
+  const tom = await ok(await call(app, browser("/join"), { data: { token, name: "Tom" } }), 201);
+  const ann = await ok(await call(app, v1("/join"), { data: { token, name: "Ann" } }), 201);
+  const cookie = "stoa_guest=" + tom.guestToken;
+  const ask = (path, uid, who, asks) => call(app, path("/" + id + "/people/" + uid), { method: "PUT", ...who, data: { asks } });
+  assert.deepEqual(await ok(await ask(browser, tom.me.uid, { cookie }, true)), { asks: true, hears: null });
+  assert.deepEqual(await ok(await ask(v1, ann.me.uid, { guest: ann.guestToken }, true)), { asks: true, hears: null });
+  assert.deepEqual(await ok(await ask(v1, tom.me.uid, { bearer: owner.bearer }, false)), { asks: false, hears: null });
+  await refused(await ask(v1, ann.me.uid, { bearer: owner.bearer }, true), 403, "owner");
+  await refused(await ask(browser, ann.me.uid, { cookie }, false), 403, "owner");
+  await refused(await ask(v1, ann.me.uid, { guest: ann.guestToken }, "yes"), 422, "bad_request");
+  // The browser's path reads only the cookie, and v1 only the header; without either, a guest is asked to join.
+  await refused(await ask(browser, ann.me.uid, { guest: ann.guestToken }, false), 401, "guest");
+  await refused(await ask(v1, tom.me.uid, { cookie }, false), 401, "guest");
+  await refused(await ask(v1, tom.me.uid, {}, false), 401, "guest");
+  // A browser request from another site is refused.
+  const across = await call(app, browser("/" + id + "/people/" + tom.me.uid), { method: "PUT", cookie, data: { asks: true }, headers: { Origin: "https://evil.example" } });
+  assert.equal(across.status, 403);
 });
 
 test("over https the guest cookie is __Host-stoa_guest and Secure", async (t) => {
