@@ -645,7 +645,12 @@ AI. Chats, hosts, agents, files and keys never reach the Portal.
 
 **What the owner decided (2026-12-30 and 31):**
 - Rooms live in the Portal.
-- The owner's own Agora project pays: the one Astation chose, in the owner's Agora Console connection (§4).
+- Every room uses the server's own Agora project, `AGORA_APP_ID` and `AGORA_APP_CERTIFICATE` (2027-01-01; this
+  replaces "the owner's own Agora project pays, through their Console connection"). The platform pays for all rooms;
+  credits or a cap come before production. No project is chosen and no Console connection is needed. The project needs
+  Signaling and Conversational AI switched on. The Station's voice AI follows the room: it runs on the room's `appId`
+  with the voice token, so the Station needs no setting for rooms.
+- A room lasts at most 60 minutes from when it was made (2027-01-01).
 - The voice AI leaves after 30 minutes, and a button brings it back.
 - A room ends when the owner ends it, or 5 minutes after the owner's last device has left.
 - The permission `stoa:rooms` is in Astation's one sign-in.
@@ -655,12 +660,10 @@ AI. Chats, hosts, agents, files and keys never reach the Portal.
   anything for the coding agent stays a card on the owner's device.
 - Up to 8 people with the owner.
 - While others are in, only the owner's tap sends to the agent.
-- The project's certificate is held in server memory while a room lives, not fetched for each token.
 
 **A room.** A record in the state aggregate (`state.discussions`, §1.3), separate from spaces. It isn't one of a
 plan's spaces (§3.5), is never listed, and has no map. It holds:
 - `id` (a UUID) and `ownerId` (`ab…`);
-- `projectId` (never the certificate) and its `appId`;
 - `epoch`, starting at 0;
 - the link's SHA-256 hash and `linkOn`;
 - `voice`, the voice AI's uid, and `hears`, the uid of the person it hears, or null;
@@ -682,7 +685,7 @@ numbers.
 `"discussion:" + id + ":" + epoch`). Taking somebody out raises the epoch, so everybody else and the voice AI move to
 a new channel, and the old tokens are useless there.
 
-**Tokens** are AccessToken2 with the room's project, and each carries only the privileges its role is given. They are
+**Tokens** are AccessToken2 with the server's project, and each carries only the privileges its role is given. They are
 built with `agora-token`'s AccessToken2, as the Stoa's Signaling permission tokens are, because atem-core (§4) builds
 explicit tokens only with every privilege set; the tests check each against atem-core's decoder and signature check:
 - The owner's uid: join, audio and video (the shared screen), 30 minutes.
@@ -690,14 +693,15 @@ explicit tokens only with every privilege set; the tests check each against atem
 - The room's voice uid: join, audio and data, 30 minutes, with a Signaling login for the same uid as a string ("1203") in the
   same token.
 
-Agora enforces these privileges only with co-host authentication on, and the owner needn't switch that on. Each
+Every token ends by the room's 60 minutes (`closesAt`), but lasts at least 3 minutes, so one given near the end isn't
+renewed at once: a token may outlast its room by up to 3 minutes.
+
+Agora enforces these privileges only with co-host authentication on, and the project needn't switch that on. Each
 client reads only what the roster allows (below), so anything more that a guest publishes is neither seen nor read.
 
-**The certificate.** Making a room checks, through the owner's Console connection, that `projectId` is one of their
-projects and has an App Certificate. The Portal then keeps the certificate in this process's memory for the room's
-life. It is never written to the store, a log or an answer, and is dropped when the room ends. A process that doesn't
-hold it (after a restart) fetches it once, the same way, when it first needs it: a beat needs it only to renew a
-token. If the connection or the certificate is gone, the room ends with the reason `project`.
+**The project.** The App ID and App Certificate are the server's settings, read when it starts. The certificate is
+never written to the store, a log or an answer. Without both settings every request that needs a token (making a room,
+entering, joining, naming whom the voice AI hears, a beat for a new channel) answers 503 `agora_unavailable`.
 
 **The link** is `https://agora.build/stoa/j/<token>`: 24 random bytes in base64url (32 characters), stored only as
 its SHA-256 hash, with no room ID in it. It is shown only in the answers that make one: making the room, turning the
@@ -719,19 +723,21 @@ ends.
 - The owner's name is their account's name, cleaned the same way, or "the owner" if it has none.
 
 **Limits:**
-- One open room per account at a time.
-- 10 rooms per account per UTC day: the setting `DISCUSSIONS_PER_DAY` (1 to 1000; 100 on dev, for testing).
+- One open room per account at a time, for at most 60 minutes.
+- 10 rooms per account per UTC day: the setting `DISCUSSIONS_PER_DAY` (1 to 1000; 100 on dev, for testing). As the
+  platform pays for every room, this limit is also what bounds the cost.
 - 8 people with the owner counted once, so at most 7 guests. A second device of the owner takes no guest's seat.
 - Joining: 20 tries per client address and per link in 10 minutes.
 - The owner's other requests: 60 a minute.
 
 **Leases.** Entering or joining gives a 60-second lease. The page or app beats every 20 seconds. A beat answers with
-the entry again, with new tokens only when the epoch changed or the old ones end within 3 minutes, or when the beat
-asks with `renew: true`. A client sends that when its token is about to end, because the answer that carried the last
-one may have been lost. While Agora Console can't be reached, a beat whose token is only due still renews the lease,
-without a new token. A beat for a new channel answers 503 `agora_unavailable` instead. A sweep every 15 seconds ends
-expired leases. It ends a room 5 minutes after its last owner lease has gone, and a room whose owner
-never entered 5 minutes after it was made.
+the entry again, with new tokens only when the epoch changed, when the old ones end within 3 minutes and before the
+room's 60 minutes (a new one couldn't last longer), or when the beat asks with `renew: true`. A client sends that when
+its token is about to end, because the answer that carried the last one may have been lost. Without Agora's settings,
+a beat whose token is only due still renews the lease, without a new token. A beat for a new channel answers 503
+`agora_unavailable` instead. A sweep every 15 seconds ends expired leases. It ends a room 5 minutes after its last
+owner lease has gone (`owner_left`), a room whose owner never entered 5 minutes after it was made (`owner_left`), and
+every room 60 minutes after it was made (`time_limit`). A room whose owner left first ends with `owner_left`.
 
 #### The routes
 
@@ -742,7 +748,7 @@ which the Portal reads as an Auth access token.
 
 | Method and path | Who | Answer |
 | --- | --- | --- |
-| `POST /api/stoa/discussions` `{ projectId }` | Owner | 201 `{ id, link, linkOn: true }`. 409 `room_open` with `{ id }`; 429 `daily_limit`; 404 `no_project`; 409 `connect_agora` when Agora Console isn't connected or must be connected again; 409 `no_certificate`; 503 `agora_unavailable` when Agora Console can't be reached |
+| `POST /api/stoa/discussions` `{}` | Owner | 201 `{ id, link, linkOn: true }`. 409 `room_open` with `{ id }`; 429 `daily_limit`; 503 `agora_unavailable` without the server's Agora settings. The body isn't read yet (§3.18 adds `voiceAI`) |
 | `POST /api/stoa/discussions/<id>/enter` | Owner | An entry (below); each of the owner's devices that enters is its own owner row |
 | `POST /api/stoa/discussions/<id>/voice` `{ hears: uid \| null }` | Owner | Names whom the voice AI hears: anybody in the room whose lease runs, owner or guest, else 422 `bad_request`. It clears that person's ask. With a uid, `{ epoch, appId, channel, voice: { uid, hears, token, expiresAt } }`, a new token for the room's voice uid. With `null` (nobody), `{ epoch, appId, channel, voice: { uid, hears: null } }`, with no token |
 | `PUT /api/stoa/discussions/<id>/link` `{ on }` | Owner | `{ link, linkOn }`; `link` is null when off |
@@ -750,7 +756,7 @@ which the Portal reads as an Auth access token.
 | `PUT /api/stoa/discussions/<id>/people/<uid>` `{ asks }` | A guest, on their own row; the owner, only `false` | `{ asks, hears }`. A guest's `true` asks to talk to the voice AI (no change while it hears them already), and `false` cancels. While it hears them, their `false` is Done: `hears` becomes null. The owner's `false` is Not Now. 403 `owner` for another guest's row or the owner's `true`; 404 `not_found` for a uid not in the room; 422 `bad_request` when `asks` isn't `true` or `false` |
 | `POST /api/stoa/discussions/<id>/end` | Owner | `{ ended: true }` |
 | `POST /api/stoa/discussions/join` `{ token, name }` | Anyone with a link | 201: an entry, with `guestToken`; the browser also gets it as a cookie. 403 `link_off` (also an unknown or old link); 410 `ended`; 409 `full`; 422 `name`; 429 `too_many_tries` |
-| `POST /api/stoa/discussions/<id>/beat` `{ lease, epoch, renew? }` | Anyone in it | The entry. 410 with `code` `ended`, `taken_out` or `lost`; with `ended`, also `reason`: `ended_by_owner`, `owner_left` or `project` |
+| `POST /api/stoa/discussions/<id>/beat` `{ lease, epoch, renew? }` | Anyone in it | The entry. 410 with `code` `ended`, `taken_out` or `lost`; with `ended`, also `reason`: `ended_by_owner`, `owner_left` or `time_limit` |
 | `POST /api/stoa/discussions/<id>/leave` `{ lease }` | Anyone in it | 204 |
 
 Once a room has ended, every request about it (enter, voice, link, people, asks, end, beat and leave) answers 410 `ended`
@@ -758,7 +764,7 @@ with its `reason`, so an app needs one path. A room that is no longer kept count
 
 Every error is the Portal's `{ error }` (§7.4): `error` is a sentence for people, and `code` carries the value above
 for programs, for example `{ "error": "You already have an open discussion room.", "code": "room_open", "id": "…" }`
-or `{ "error": "This discussion has ended.", "code": "ended", "reason": "project" }`. Programs read `code`, never
+or `{ "error": "This discussion has ended.", "code": "ended", "reason": "time_limit" }`. Programs read `code`, never
 `error`.
 
 **An entry:**
@@ -766,7 +772,7 @@ or `{ "error": "This discussion has ended.", "code": "ended", "reason": "project
 ```
 { "id": "…", "lease": "…", "epoch": 3, "appId": "…", "channel": "ab-d-…", "voice": 1203, "hears": 1201,
   "voiceAI": true, "linkOn": true,
-  "owner": "Lee", "endsAt": null,
+  "owner": "Lee", "endsAt": null, "closesAt": 1798681800000,
   "me": { "uid": 1201, "token": "…", "expiresAt": 1798680000000 },
   "people": [ { "uid": 1201, "name": "Lee", "role": "owner" },
               { "uid": 1301, "name": "Tom", "role": "guest", "asks": true } ] }
@@ -780,7 +786,9 @@ or `{ "error": "This discussion has ended.", "code": "ended", "reason": "project
   the voice AI is given to them, when they cancel, when the owner says not now, and when they leave.
 - `voiceAI` is always `true` in these rooms; `false` comes with sessions without an agent (§3.18).
 - `linkOn` appears only in an owner's entry.
-- `endsAt` is set while the room is ending because no owner is in it.
+- `endsAt` is set while the room is ending because no owner is in it. The room ends at the earlier of `endsAt` and
+  `closesAt`.
+- `closesAt` is when the room's 60 minutes end (ms), the same in every entry of the room.
 - `guestToken` appears only in a guest's join answer.
 
 **The guest cookie** is `__Host-stoa_guest` (`stoa_guest` over http): HttpOnly, Secure on https, `SameSite=Strict`,
@@ -848,8 +856,8 @@ A session is a discussion room (§3.17). Two kinds have the same services, voice
 
 #### Sessions without an agent
 
-- **The same room.** It has the same record, link, guests' page, limits and owner's project. Making one takes
-  `voiceAI`: `POST /api/stoa/discussions` `{ projectId, voiceAI }`. Astation sends `true` from a real-time discussion and
+- **The same room.** It has the same record, link, guests' page, limits and the server's project. Making one takes
+  `voiceAI`: `POST /api/stoa/discussions` `{ voiceAI }`. Astation sends `true` from a real-time discussion and
   `false` for New Session. The browser always sends `false`.
 - **With `voiceAI: false`:**
   - the entry has no `voice`, and the voice route answers 409 `no_voice_ai`;
@@ -862,7 +870,7 @@ A session is a discussion room (§3.17). Two kinds have the same services, voice
   open a room made in the browser, and the other way round. The answer has no link, because only its hash is kept. A
   device that needs a link turns on a new one.
 - **The owner's page** at `/stoa/d` (signed in):
-  - choose one of the account's Agora projects (this needs the Console connection, §4) and start;
+  - start (no project to choose: rooms use the server's project, §3.17);
   - copy the link, share the screen (the owner's token has video), take somebody out, and end;
   - inside, it is the guests' page with the owner's buttons.
 
@@ -871,7 +879,7 @@ A session is a discussion room (§3.17). Two kinds have the same services, voice
 - **On or off.** `PUT /api/stoa/discussions/<id>/canvas` `{ on }` (owner) answers `{ canvas }`. A room without an agent
   has it on from the start. In a room with an agent the owner turns it on with Draw Together, and the owner's app then
   sends its canvas. The Portal keeps only the flag, never the canvas.
-- **The live connection: Agora Signaling** on the owner's project, which then needs Signaling switched on. This keeps
+- **The live connection: Agora Signaling** on the server's project, which needs Signaling switched on. This keeps
   two of the Portal's rules (§1), that it never relays real-time traffic and never holds message content, and keeps
   routing non-sticky (§3.16).
   - **Channel:** `ab-c-` + the first 24 hex characters of HMAC-SHA256(`SPACES_SIGNALING_SECRET`,

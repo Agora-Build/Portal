@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { ACCOUNT_ID, AppError, createStore, text } from "./store.mjs";
 import { basicSearch, createModelClient, modelConfig } from "./models.mjs";
 import { createActivityFeed } from "./activity.mjs";
-import { createAgoraCalls } from "./calls.mjs";
+import { agoraConfig, createAgoraCalls } from "./calls.mjs";
 import { createIdp, LoginError, TokenError } from "./idp.mjs";
 import { cleanPagePath, pages, returnPath, withSignin } from "./return-path.mjs";
 import { billingClients as parseBillingClients, loadBillingClients, priceFor } from "./billing-clients.mjs";
@@ -147,8 +147,9 @@ export function createAppServer(directory = root, options = {}) {
   const admins = platformAdmins(process.env.PLATFORM_ADMINS, log);
   const channelSecret = options.channelSecret ?? signalingConfig().secret;
   const spaces = options.spaces || createSpaces({ store, worlds, signaling, calls, secret: channelSecret, admins, plazaCapacity: options.plazaCapacity });
-  // Discussion rooms (§3.17): the owner's Agora project, through their Console connection; links are on SITE_URL.
-  const discussions = options.discussions || createDiscussions({ store, connections, secret: channelSecret, siteUrl: siteUrl.replace(/\/+$/, ""), now: clock, roomsPerDay: discussionsPerDay(process.env.DISCUSSIONS_PER_DAY, log) });
+  // Discussion rooms (§3.17): the server's own Agora project (AGORA_APP_ID, AGORA_APP_CERTIFICATE; without them the
+  // requests that need a token answer 503 agora_unavailable); links are on SITE_URL.
+  const discussions = options.discussions || createDiscussions({ store, agora: options.agora || agoraConfig(), secret: channelSecret, siteUrl: siteUrl.replace(/\/+$/, ""), now: clock, roomsPerDay: discussionsPerDay(process.env.DISCUSSIONS_PER_DAY, log) });
   // Stations and integrations: a ready service (tests, with integrationNudge standing in for Auth's nudge), a whole
   // stack (integrationStack, tests), null (off), or built from DATABASE_URL; without it every integration route answers
   // 503. integrationOptions ({ stationFetch, pushFetch, authChanges }) are for the end-to-end tests.

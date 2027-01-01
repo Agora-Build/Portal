@@ -98,7 +98,7 @@ test("an account's name is cleaned, and shortened by whole grapheme clusters ins
 });
 
 test("the limits are the agreed ones and can't be changed", () => {
-  assert.deepEqual(LIMITS, { guests: 7, roomsPerDay: 10, leaseMs: 60000, ownerGoneMs: 300000, neverEnteredMs: 300000, purgeMs: 172800000, renewBelowS: 180, ttl: { owner: 1800, guest: 600, voice: 1800 }, joinTries: 20, joinWindowMs: 600000, ownerPerMinute: 60, guestPerMinute: 30, guestAddressPerMinute: 240 });
+  assert.deepEqual(LIMITS, { guests: 7, roomsPerDay: 10, leaseMs: 60000, ownerGoneMs: 300000, neverEnteredMs: 300000, purgeMs: 172800000, roomMs: 3600000, renewBelowS: 180, ttl: { owner: 1800, guest: 600, voice: 1800 }, joinTries: 20, joinWindowMs: 600000, ownerPerMinute: 60, guestPerMinute: 30, guestAddressPerMinute: 240 });
   assert.ok(Object.isFrozen(LIMITS));
   assert.ok(Object.isFrozen(LIMITS.ttl));
 });

@@ -30,6 +30,16 @@ for (const [kind, { ttl, services }] of Object.entries(EXPECTED)) {
   });
 }
 
+test("a token ends at `until` when that comes first, but lasts at least 180 seconds", () => {
+  const lasting = (kind, until) => { const { token, expiresAt } = signFor(kind, { ...input, until }); return [decodeToken(token).expire, decodeToken(token).services[0].privileges[1], expiresAt - now]; };
+  assert.deepEqual(lasting("owner", now + 600000), [600, 600, 600000]);
+  // Rounded up to a whole second, so the token reaches `until`.
+  assert.deepEqual(lasting("voice", now + 600001), [601, 601, 601000]);
+  assert.deepEqual(lasting("guest", now + 3600000), [600, 600, 600000]);
+  assert.deepEqual(lasting("owner", now + 60000), [180, 180, 180000]);
+  assert.deepEqual(lasting("guest", now - 5000), [180, 180, 180000]);
+});
+
 // The token strings differ (Node's zlib compresses differently from atem-core's), so compare what they carry: signature and content.
 const unpacked = (token) => inflateSync(Buffer.from(token.slice(3), "base64"));
 

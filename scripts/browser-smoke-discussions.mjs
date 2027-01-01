@@ -61,8 +61,8 @@ const directory = await mkdtemp(resolve(tmpdir(), "discussions-smoke-"));
 const secret = "s".repeat(32), appId = "a".repeat(32), certificate = "c".repeat(32), siteUrl = "http://localhost:3080";
 const env = { AGORA_APP_ID: appId, AGORA_APP_CERTIFICATE: "b".repeat(32), SPACES_SIGNALING_SECRET: secret };
 const store = createStore(resolve(root, "data/people.json"), resolve(directory, "state.json"), { log: () => {} });
-const connections = { config: {}, async certificate(userId, projectId) { return { projectId, appId, certificate }; } };
-const discussions = createDiscussions({ store, connections, secret, siteUrl });
+const connections = { config: {} };
+const discussions = createDiscussions({ store, agora: { appId, certificate, ready: true }, secret, siteUrl });
 const fake = await createFakeIdp({ issuer: "https://auth.example", clientId: "portal", clientSecret: "portal-discussions-smoke-secret-".padEnd(48, "x") });
 const logs = [];
 const server = createAppServer(root, {
@@ -191,7 +191,7 @@ async function flow(browser, viewport, index) {
   const tag = viewport.name + ": ";
   const ownerId = "ab" + String(index + 1).padStart(26, "0");
   await store.signIn({ sub: ownerId, name: "Lee" });
-  const made = await discussions.create(ownerId, { projectId: "p1" }), id = made.id;
+  const made = await discussions.create(ownerId), id = made.id;
   let link = tokenOf(made.link);
   const owner = await discussions.enter(ownerId, id);
   // The owner's Astation names the owner's device first.
@@ -432,7 +432,7 @@ async function flow(browser, viewport, index) {
     });
 
     await step(tag + "without the SDK, a full room and a link turned off", async () => {
-      const next = await discussions.create(ownerId, { projectId: "p1" });
+      const next = await discussions.create(ownerId);
       const nextOwner = await discussions.enter(ownerId, next.id);
       stops.push(keep(next.id, { ownerId }, nextOwner));
       const token = tokenOf(next.link);
