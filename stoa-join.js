@@ -15,7 +15,7 @@ const noScreen = (owner) => owner + " isn't sharing a screen or camera.";
 // The voice AI hears one person at a time, whom the owner chooses; a guest can ask to be the one.
 const HEARS_ONE = "The voice AI hears one person at a time. You can ask to talk to it.";
 const hearsName = (name) => "The voice AI hears " + name + ".";
-const HEARS_YOU = "The voice AI hears you.";
+const HEARS_YOU = "The voice AI hears you. So do the others.";
 const NO_VOICE = "The voice AI isn't here right now.";
 const ASK = "Ask to Talk to the Voice AI";
 const CANCEL = "Cancel";
@@ -80,7 +80,7 @@ async function join() {
 }
 
 function start(entry) {
-  const visit = { entry, lease: null, rtc: null, asked: new Set(), talking: new Set(), assembler: createAssembler(), asking: false, notNow: false, putting: false, changes: 0, pace: null, voiceHere: false, voiceJoins: 0 };
+  const visit = { entry, lease: null, rtc: null, asked: new Set(), talking: new Set(), assembler: createAssembler(), asking: false, notNow: false, putting: false, changes: 0, pace: null, voiceHere: false, voiceJoins: 0, hears: entry.hears };
   visit.words = createWords({ nameOf: () => heardName(visit.entry) });
   here = visit;
   title.textContent = ownerTitle(entry.owner);
@@ -200,6 +200,8 @@ function heard(visit, uid, payload) {
 function showVoice(visit) {
   const { people, me, hears, owner } = visit.entry;
   const heardRow = people.find((row) => row.uid === hears), asks = asksNow(visit.entry);
+  // A new person heard is a restarted voice AI too: its turns count anew even if its leave and join were missed.
+  if (hears !== visit.hears) { visit.hears = hears; visit.voiceJoins += 1; }
   const words = !heardRow ? NO_VOICE : hears === me.uid ? HEARS_YOU : hearsName(heardRow.name);
   if (wordsNote.textContent !== words) wordsNote.textContent = words;
   askButton.textContent = hears === me.uid ? DONE : asks ? CANCEL : ASK;

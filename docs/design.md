@@ -801,8 +801,9 @@ voice uid leaves or joins the call.
   microphone button starts muted. "Leave" leaves.
 - It says whom the voice AI hears:
   - under the name form, "The voice AI hears one person at a time. You can ask to talk to it.";
-  - under the words' heading, "The voice AI hears Lee." with that person's name, "The voice AI hears you.", or "The
-    voice AI isn't here right now." when `hears` is null.
+  - under the words' heading, "The voice AI hears Lee." with that person's name, "The voice AI hears you. So do the
+    others." (so nobody thinks the talk with it is private), or "The voice AI isn't here right now." when `hears` is
+    null.
 
   A room without a voice AI (§3.18) shows none of these.
 - **Asking.** The button "Ask to Talk to the Voice AI" asks. While the ask is open, the page says "Asked. Lee decides."
@@ -821,6 +822,7 @@ voice uid leaves or joins the call.
   - `user.transcription` is what the voice AI heard, shown with the name of whom it hears at the time (none while it
     hears nobody); each one replaces the words of its turn. Words that begin with `[` are not shown.
   - The voice AI counts its turns anew each time it joins the call, so the page keeps lines per channel and per join.
+    A change of whom it hears counts as a new join too, in case its leave and join weren't seen.
   - `assistant.transcription` is what the voice AI says, shown as one "Voice AI".
 
   All text is set as text, never as HTML.

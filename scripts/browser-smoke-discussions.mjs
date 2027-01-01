@@ -337,16 +337,16 @@ async function flow(browser, viewport, index) {
       // Later the owner gives the voice AI to this guest without a new ask: the "not now" is over.
       await discussions.voice(ownerId, id, { hears: me });
       await page.clock.fastForward(20000);
-      await until(async () => await hears.textContent() === "The voice AI hears you.", "hears you after a not now");
-      check(await button.textContent() === "Done" && await said.textContent() === "", tag + "given the voice AI after a Not Now: \"The voice AI hears you.\" with Done, and the \"not now\" note goes");
+      await until(async () => await hears.textContent() === "The voice AI hears you. So do the others.", "hears you after a not now");
+      check(await button.textContent() === "Done" && await said.textContent() === "", tag + "given the voice AI after a Not Now: \"The voice AI hears you. So do the others.\" with Done, and the \"not now\" note goes");
       await discussions.voice(ownerId, id, { hears: ownerUid });
       await page.clock.fastForward(20000);
       await until(async () => await hears.textContent() === "The voice AI hears Lee.", "back to Lee");
       await asked("asked a third time");
       await discussions.voice(ownerId, id, { hears: me });
       await page.clock.fastForward(5000);
-      await until(async () => await hears.textContent() === "The voice AI hears you.", "hears you");
-      check(await button.textContent() === "Done" && await said.textContent() === "", tag + "chosen while asking: \"The voice AI hears you.\" with Done, and no \"said not now\"");
+      await until(async () => await hears.textContent() === "The voice AI hears you. So do the others.", "hears you");
+      check(await button.textContent() === "Done" && await said.textContent() === "", tag + "chosen while asking: \"The voice AI hears you. So do the others.\" with Done, and no \"said not now\"");
       // The Station restarts the voice AI for its new person: it leaves the call and joins again, counting turns anew.
       const left = beats();
       await page.evaluate((uid) => window.__rtc.leave(uid), voice);
@@ -361,8 +361,15 @@ async function flow(browser, viewport, index) {
       await button.click();
       await until(async () => await hears.textContent() === "The voice AI isn't here right now.", "nobody heard");
       check(await button.textContent() === "Ask to Talk to the Voice AI" && (await roomOf(id)).hears === null, tag + "Done: \"The voice AI isn't here right now.\", and it hears nobody");
-      await overflowCheck(page, tag, "with the voice AI's button");
+      // The owner takes the voice AI back. Its turns count anew even when its leave and join aren't seen.
       await discussions.voice(ownerId, id, { hears: ownerUid });
+      await page.clock.fastForward(20000);
+      await until(async () => await hears.textContent() === "The voice AI hears Lee.", "back to Lee after Done");
+      await page.evaluate(([uid, parts]) => { for (const part of parts) window.__rtc.message(uid, part); }, [voice, voiceParts({ object: "user.transcription", text: "Back to me.", turn_id: 1 })]);
+      await until(async () => await page.locator("#discussion-words li").count() === 4, "a fourth line");
+      const after = await page.locator("#discussion-words li").evaluateAll((items) => items.map((item) => [item.querySelector("strong").textContent, item.lastChild.textContent]));
+      check(JSON.stringify(after[2]) === JSON.stringify(["Ada", "Can you hear me?"]) && JSON.stringify(after[3]) === JSON.stringify(["Lee", "Back to me."]), tag + "a new person heard counts turns anew without a leave and join: turn 1 is a new line (" + JSON.stringify(after) + ")");
+      await overflowCheck(page, tag, "with the voice AI's button");
     });
 
     await step(tag + "a second tab of this browser", async () => {

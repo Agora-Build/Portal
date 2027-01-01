@@ -43,7 +43,7 @@ test("the page says whom the voice AI hears: one person at a time before joining
   for (const line of [
     'const HEARS_ONE = "The voice AI hears one person at a time. You can ask to talk to it.";',
     'const hearsName = (name) => "The voice AI hears " + name + ".";',
-    'const HEARS_YOU = "The voice AI hears you.";',
+    'const HEARS_YOU = "The voice AI hears you. So do the others.";',
     'const NO_VOICE = "The voice AI isn\'t here right now.";'
   ]) assert.ok(script.includes(line), line);
   assert.match(script, /\$\("#discussion-hears"\)\.textContent = HEARS_ONE;/);
@@ -97,6 +97,8 @@ test("the voice AI joining or leaving the call beats at once, and counts its joi
   assert.match(seen, /const present = peers\.some\(\(peer\) => peer\.uid === visit\.entry\.voice\);/);
   assert.match(seen, /if \(present\) visit\.voiceJoins \+= 1;/);
   assert.match(seen, /visit\.lease\.beatNow\(\);/);
+  // A new person heard is a restarted voice AI too: its turns count anew even if its leave and join were missed.
+  assert.match(body(script, "showVoice"), /if \(hears !== visit\.hears\) \{ visit\.hears = hears; visit\.voiceJoins \+= 1; \}/);
 });
 
 test("the page has the Portal's header and footer, and what script.js needs", async () => {
